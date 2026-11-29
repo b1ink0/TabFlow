@@ -9,6 +9,14 @@ bun run dev
 
 Read [architecture](architecture.md) and [design system](design-system.md) before substantial changes. Repository workflow instructions are in [AGENTS.md](../AGENTS.md).
 
+## Local extension builds
+
+`bun run build` writes a clean production build to `.output/build/chrome-mv3` without changing the loaded extension. Run `bun run install:extension` to copy that build to `.output/chrome-mv3`, then use TabFlow's **Save & reload** to finish the update. Load `.output/chrome-mv3` in the browser for the first installation.
+
+The installer keeps old assets available during the update. Save unsaved edits and reload promptly, since old pages may not work with the new background worker. Retained files accumulate locally but are excluded from release packages. To reclaim space, close the extension and its pages, clear the installed folder, then install the current build again.
+
+If installation fails, fix the reported error and rerun it before reloading.
+
 ## Code conventions
 
 Shared domain code uses strict TypeScript and runtime validation at import, model and RPC boundaries. Explicit `any`, broad suppression comments and casts that bypass validation are excluded. Existing Dexie, Zod, Pinia, VueUse and SDK integrations provide shared infrastructure.
@@ -22,6 +30,7 @@ The suspended entry point remains independent of Vue, database and inference bun
 | `bun run check`                  | Types, lint, offline tests, production build and formatting  |
 | `bun run test:ui`                | Rendered UI and interaction fixtures                         |
 | `bun run test:browser`           | Native extension integration in a temporary Chromium profile |
+| `bun run test:browser:install`   | Staged installation and reload in a temporary profile        |
 | `bun run test:browser:workspace` | Focused native workspace integration                         |
 | `bun run audit:public`           | Publication candidates, staged content and Markdown links    |
 
@@ -39,7 +48,9 @@ bun run build
 bun run screenshots
 ```
 
-The capture uses the production UI with a local fixture bridge, believable fictional projects and locally rendered site icons. External page and model requests are blocked. Screenshot framing assets live in `scripts/docs`. They are separate from the production extension. Public gallery images use dark mode with rounded transparent corners. Light mode remains part of interaction testing.
+The capture uses the production UI with fictional projects and locally rendered icons. It blocks external page and model requests. Framing assets live in `scripts/docs` and are not bundled with the extension. The gallery includes light and dark images with rounded corners.
+
+The overview uses saved captures of the Vue documentation. To refresh those reference images, run `node scripts/docs/capture-vue-reference.mjs` with internet access before generating the gallery. Keep the Vue attribution in the README.
 
 Playwright's installed Chromium is the default. `TABFLOW_CHROMIUM_PATH` optionally selects another executable. `TABFLOW_CHROMIUM_CHANNEL` selects a UI-test channel. Native extension tests require a full extension-capable Chromium build. Inspect the final images before publication.
 

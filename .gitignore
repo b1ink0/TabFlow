@@ -22,6 +22,7 @@ coverage/
 .tools/
 .agents/
 .codex/
+.codex-attachments/
 .claude/
 .ai/
 *.key

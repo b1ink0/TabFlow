@@ -18,6 +18,7 @@ import { useDialog } from '../../stores/dialog';
 import UiButton from '../../ui/UiButton.vue';
 import InferenceHistory from '../assistant/InferenceHistory.vue';
 import USelectMenu from '@nuxt/ui/components/SelectMenu.vue';
+import UContextMenu, { type ContextMenuItem } from '@nuxt/ui/components/ContextMenu.vue';
 import UiSelect from '../../ui/UiSelect.vue';
 import UiCheckbox from '../../ui/UiCheckbox.vue';
 import ProvenanceLabel from '../../ui/ProvenanceLabel.vue';
@@ -38,6 +39,7 @@ const props = withDefaults(defineProps<{ project: Project; section?: string }>()
 const store = useWorkspace();
 const reorderGesture = useReorderGesture();
 const dialog = useDialog();
+const categoryMenus = ref<Record<string, ContextMenuItem[]>>({});
 const purpose = ref(props.project.purpose);
 const name = ref(props.project.name);
 const areaId = ref(props.project.areaId || '');
@@ -59,7 +61,7 @@ const visibleTabs = computed(() =>
     { kind: 'project', projectId: props.project.id },
     '',
     {
-      ...store.filters,
+      ...store.projectFilters,
       projectId: [props.project.id],
       categoryId: [],
     },
@@ -617,9 +619,7 @@ async function retryJob(id: string) {
               store.records.find((record) => record.id === assignment.recordId)?.title ||
               'Tab no longer open'
             }}</span>
-            <span class="text-muted"
-              >→ {{ assignment.categoryName }} · {{ assignment.reason }}</span
-            >
+            <span class="text-muted">→ {{ assignment.categoryName }}</span>
             <TagSuggestionReview
               :items="
                 pendingProposal.tagReview?.find((item) => item.recordId === assignment.recordId)
@@ -635,8 +635,7 @@ async function retryJob(id: string) {
             >
           </div>
           <span v-if="pendingProposal.unresolvedRecordIds.length" class="text-xs text-muted"
-            >{{ pendingProposal.unresolvedRecordIds.length }} tabs left unassigned due to
-            uncertainty</span
+            >{{ pendingProposal.unresolvedRecordIds.length }} tabs not placed yet</span
           >
           <p
             v-for="item in pendingProposal.unresolvedTagSuggestions?.filter(
@@ -683,7 +682,7 @@ async function retryJob(id: string) {
         class="text-xs text-muted"
         role="status"
       >
-        A previous draft became stale after project or tab changes. Create a fresh draft before
+        This draft is out of date — the project or its tabs changed. Create a new draft before
         applying.
       </div>
     </section>
@@ -712,40 +711,47 @@ async function retryJob(id: string) {
         @cancel="reorderGesture.finish"
         @click.capture="reorderGesture.click"
       >
-        <div
+        <UContextMenu
           v-for="category in categories"
           :key="category.id"
-          :data-category-id="category.id"
-          class="flex min-w-0 cursor-grab select-none flex-wrap items-center gap-2 px-3 py-2.5 active:cursor-grabbing"
+          :items="categoryMenus[category.id] || []"
+          :modal="false"
+          :content="{ onCloseAutoFocus: dialog.protectFocus }"
         >
-          <div class="flex min-w-0 flex-1 flex-col gap-1">
-            <span data-reorder-label class="break-words text-sm font-medium">{{
-              category.name
-            }}</span
-            ><span
-              v-if="category.description"
-              class="line-clamp-2 break-words text-xs text-muted"
-              >{{ category.description }}</span
+          <div
+            :data-category-id="category.id"
+            class="flex min-w-0 cursor-grab select-none flex-wrap items-center gap-2 px-3 py-2.5 active:cursor-grabbing"
+          >
+            <div class="flex min-w-0 flex-1 flex-col gap-1">
+              <span data-reorder-label class="break-words text-sm font-medium">{{
+                category.name
+              }}</span
+              ><span
+                v-if="category.description"
+                class="line-clamp-2 break-words text-xs text-muted"
+                >{{ category.description }}</span
+              >
+            </div>
+            <ProvenanceLabel compact :provenance="category.provenance" />
+            <CategoryActions
+              :category="category"
+              @menu-items="categoryMenus[category.id] = $event"
+              @edit="editCategory(category)"
+              @changed="
+                lastCategoryChange = $event;
+                categoryChangeUndone = false;
+              "
+            />
+            <span class="text-xs tabular-nums text-muted">{{ count(category) }}</span>
+            <UiButton
+              v-if="store.selected.size"
+              size="small"
+              variant="ghost"
+              @click="assign(category.id)"
+              ><Check class="size-3.5" />Assign selected</UiButton
             >
           </div>
-          <ProvenanceLabel compact :provenance="category.provenance" />
-          <CategoryActions
-            :category="category"
-            @edit="editCategory(category)"
-            @changed="
-              lastCategoryChange = $event;
-              categoryChangeUndone = false;
-            "
-          />
-          <span class="text-xs tabular-nums text-muted">{{ count(category) }}</span>
-          <UiButton
-            v-if="store.selected.size"
-            size="small"
-            variant="ghost"
-            @click="assign(category.id)"
-            ><Check class="size-3.5" />Assign selected</UiButton
-          >
-        </div>
+        </UContextMenu>
       </UiReorderList>
       <p v-else class="py-3 text-xs text-muted">
         No categories yet. Add the durable structure you want TabFlow to maintain.
@@ -792,7 +798,7 @@ async function retryJob(id: string) {
           ]"
         />
       </div>
-      <span v-if="tabSearching" role="status" class="text-xs text-muted">Searching tabs?</span>
+      <span v-if="tabSearching" role="status" class="text-xs text-muted">Searching tabs…</span>
       <p v-if="!records.length" class="py-4 text-xs text-muted">
         No tabs are assigned to this project. Select workspace tabs and assign them here.
       </p>

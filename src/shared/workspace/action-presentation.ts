@@ -1,8 +1,10 @@
 import type { AssistantArtifact } from '../assistant/assistant-actions';
 import { actionCapabilities, capabilityLabels } from '../assistant/assistant-actions';
-import type { AppState } from '../types';
+import type { AppState, CollectionProposal, CollectionProposalSummary } from '../types';
 
-type ActionContext = Pick<AppState, 'collectionProposals' | 'projects' | 'categories'>;
+type ActionContext = Pick<AppState, 'projects' | 'categories'> & {
+  collectionProposals: Array<CollectionProposal | CollectionProposalSummary>;
+};
 const countTabs = (count: number) => `${count} ${count === 1 ? 'tab' : 'tabs'}`;
 interface ActionPresentation {
   label: string;
@@ -16,11 +18,17 @@ export function actionPresentation(
 ): ActionPresentation {
   if (artifact.kind === 'collection') {
     const proposal = app?.collectionProposals.find((item) => item.id === artifact.proposalId);
+    const counts =
+      proposal && 'assignments' in proposal
+        ? `${proposal.assignments.filter((item) => !proposal.excludedRecordIds?.includes(item.recordId)).length} assigned · ${proposal.unresolvedRecordIds.filter((id) => !proposal.excludedRecordIds?.includes(id)).length} stay uncertain`
+        : proposal
+          ? `${proposal.assignedCount} assigned · ${proposal.unresolvedCount} stay uncertain`
+          : undefined;
     return {
       label: 'Apply organization',
       denyLabel: 'Keep draft',
       description: proposal
-        ? `${proposal.name || `Proposal ${proposal.id}`} · ${proposal.assignments.filter((item) => !proposal.excludedRecordIds?.includes(item.recordId)).length} assigned · ${proposal.unresolvedRecordIds.filter((id) => !proposal.excludedRecordIds?.includes(id)).length} stay uncertain`
+        ? `${proposal.name || `Proposal ${proposal.id}`}${counts ? ` · ${counts}` : ''}`
         : `Saved proposal ${artifact.proposalId}`,
       effect:
         'Saves project/category assignments and proposed tags on existing tabs; browser placement stays unchanged.',

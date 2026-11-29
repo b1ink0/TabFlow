@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   automaticTabParent,
   tabAncestors,
+  tabDescendants,
   tabTreeRows,
   validateTabTree,
 } from '../src/shared/tabs/tab-tree';
@@ -26,6 +27,12 @@ describe('persistent tab branches', () => {
       ),
     ).toThrow('cycle');
     expect(automaticTabParent('tab-4', chain)).toBe('tab-3');
+  });
+  it('collects every descendant of a branch in tree order', () => {
+    expect(tabDescendants('tab-0', chain)).toEqual(['tab-1', 'tab-2', 'tab-3', 'tab-4']);
+    expect(tabDescendants('tab-2', chain)).toEqual(['tab-3', 'tab-4']);
+    expect(tabDescendants('tab-4', chain)).toEqual([]);
+    expect(tabDescendants('missing', chain)).toEqual([]);
   });
   it('collapses descendants, promotes out-of-scope children and expands matching results', () => {
     expect(tabTreeRows(chain, ['tab-1']).map((row) => row.record.id)).toEqual(['tab-0', 'tab-1']);

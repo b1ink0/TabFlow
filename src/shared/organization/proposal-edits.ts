@@ -1,5 +1,36 @@
-import type { CollectionDraft, CollectionProposal } from '../types';
+import type { CollectionDraft, CollectionProposal, CollectionProposalSummary } from '../types';
 import { canonicalTags } from './tag-analysis';
+
+/** Slim workspace payload; the organizer and tools load full drafts on demand. */
+export function collectionProposalSummary(proposal: CollectionProposal): CollectionProposalSummary {
+  return {
+    id: proposal.id,
+    name: proposal.name ?? null,
+    summary: proposal.summary,
+    status: proposal.status,
+    createdAt: proposal.createdAt,
+    assignedCount: proposal.assignments.length,
+    unresolvedCount: proposal.unresolvedRecordIds.length,
+    tabCount:
+      proposal.scopeRecordIds?.length ??
+      proposal.assignments.length + proposal.unresolvedRecordIds.length,
+    projectCount: proposal.projects.length,
+    projectNames: proposal.projects.slice(0, 2).map((project) => project.name),
+    ...(proposal.copyState
+      ? {
+          copyState: {
+            windows: proposal.copyState.windows.length,
+            created: proposal.copyState.entries.filter((entry) => entry.created).length,
+            total: proposal.copyState.entries.length,
+            undoStarted: Boolean(proposal.copyState.undoStarted),
+            errors: proposal.copyState.entries
+              .flatMap((entry) => (entry.error ? [entry.error] : []))
+              .slice(0, 10),
+          },
+        }
+      : {}),
+  };
+}
 
 export function editableProposal(proposal: CollectionDraft): CollectionDraft {
   return {

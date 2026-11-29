@@ -21,6 +21,24 @@ export function tabAncestors(id: string, records: readonly TreeRecord[]): string
 export function validateTabTree(records: readonly TreeRecord[]) {
   for (const record of records) tabAncestors(record.id, records);
 }
+export function tabDescendants(id: string, records: readonly TreeRecord[]): string[] {
+  const childrenOf = new Map<string, string[]>();
+  for (const record of records)
+    if (record.parentRecordId) {
+      const list = childrenOf.get(record.parentRecordId);
+      if (list) list.push(record.id);
+      else childrenOf.set(record.parentRecordId, [record.id]);
+    }
+  const descendants: string[] = [];
+  const walk = (parentId: string) => {
+    for (const child of childrenOf.get(parentId) || []) {
+      descendants.push(child);
+      walk(child);
+    }
+  };
+  walk(id);
+  return descendants;
+}
 export function automaticTabParent(openerId: string, records: readonly TreeRecord[]) {
   const lineage = [openerId, ...tabAncestors(openerId, records)];
   return lineage[Math.max(0, lineage.length - (MAX_TAB_TREE_LEVELS - 1))] || null;

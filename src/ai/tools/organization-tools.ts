@@ -1,6 +1,10 @@
 import { defineTool } from './definition';
 import { z } from 'zod';
-import type { AppState, CollectionDraft } from '../../shared/types';
+import type {
+  CollectionDraft,
+  CollectionProposal,
+  ProposalReviewAppState,
+} from '../../shared/types';
 import {
   renameDraftProject,
   renameDraftCategory,
@@ -16,8 +20,12 @@ import {
 import { tagHash } from '../../shared/organization/tag-analysis';
 import type { RpcMap } from '../../shared/rpc';
 
+const fullProposal = (
+  proposal: CollectionProposal | ProposalReviewAppState['collectionProposals'][number] | undefined,
+): CollectionProposal | undefined => (proposal && 'assignments' in proposal ? proposal : undefined);
+
 export function organizationReviewTools(
-  app: AppState,
+  app: ProposalReviewAppState,
   persist: (draft: CollectionDraft, id?: string) => Promise<string | undefined>,
   report: (message: string) => void,
   reclassifyUnresolved: (
@@ -64,8 +72,10 @@ export function organizationReviewTools(
       parameters: z.object({ proposalId: z.string() }),
       function: async ({ proposalId }) => {
         await refresh(proposalId);
-        const proposal = app.collectionProposals.find(
-          (item) => item.id === proposalId && item.status === 'pending' && !item.copyState,
+        const proposal = fullProposal(
+          app.collectionProposals.find(
+            (item) => item.id === proposalId && item.status === 'pending' && !item.copyState,
+          ),
         );
         if (!proposal || !requestApplication)
           throw new Error('This pending organization cannot be prepared for application.');
@@ -89,7 +99,10 @@ export function organizationReviewTools(
         projectNames: z.array(z.string().min(1).max(80)).max(1000),
       }),
       function: async ({ sourceProposalId, name, projectNames }) => {
-        const source = app.collectionProposals.find((item) => item.id === sourceProposalId);
+        await refresh(sourceProposalId);
+        const source = fullProposal(
+          app.collectionProposals.find((item) => item.id === sourceProposalId),
+        );
         if (!source || (source.copyState && source.status === 'pending'))
           throw new Error('Use a saved source without window creation in progress.');
         const draft = editableProposal(source);
@@ -139,8 +152,12 @@ export function organizationReviewTools(
       function: async ({ leftProposalId, rightProposalId, offset }) => {
         await refresh(leftProposalId);
         await refresh(rightProposalId);
-        const left = app.collectionProposals.find((item) => item.id === leftProposalId);
-        const right = app.collectionProposals.find((item) => item.id === rightProposalId);
+        const left = fullProposal(
+          app.collectionProposals.find((item) => item.id === leftProposalId),
+        );
+        const right = fullProposal(
+          app.collectionProposals.find((item) => item.id === rightProposalId),
+        );
         if (!left || !right) throw new Error('Both proposal IDs must exist.');
         const conflicts = left.assignments.flatMap((item) => {
           const other = right.assignments.find((candidate) => candidate.recordId === item.recordId);
@@ -196,13 +213,14 @@ export function organizationReviewTools(
           nextOffset: offset + 20 < proposals.length ? offset + 20 : null,
           proposals: proposals.slice(offset, offset + 20).map((item) => ({
             id: item.id,
-            name: item.name,
+            name: item.name ?? null,
             status: item.status,
             summary: item.summary.slice(0, 180),
             createdAt: item.createdAt,
-            projectCount: item.projects.length,
-            assignedCount: item.assignments.length,
-            unresolvedCount: item.unresolvedRecordIds.length,
+            projectCount: 'projectCount' in item ? item.projectCount : item.projects.length,
+            assignedCount: 'assignedCount' in item ? item.assignedCount : item.assignments.length,
+            unresolvedCount:
+              'unresolvedCount' in item ? item.unresolvedCount : item.unresolvedRecordIds.length,
           })),
         });
       },
@@ -215,7 +233,7 @@ export function organizationReviewTools(
       parameters: z.object({ proposalId: z.string(), offset: z.number().int().min(0).max(100000) }),
       function: async ({ proposalId, offset }) => {
         await refresh(proposalId);
-        const draft = app.collectionProposals.find((item) => item.id === proposalId);
+        const draft = fullProposal(app.collectionProposals.find((item) => item.id === proposalId));
         if (!draft) throw new Error('Proposal not found.');
         const scope = new Set(
           draft.scopeRecordIds?.length
@@ -313,7 +331,9 @@ export function organizationReviewTools(
       }),
       function: async ({ proposalId, status, query, projectName, offset }) => {
         await refresh(proposalId);
-        const proposal = app.collectionProposals.find((item) => item.id === proposalId);
+        const proposal = fullProposal(
+          app.collectionProposals.find((item) => item.id === proposalId),
+        );
         if (!proposal) throw new Error('Proposal not found.');
         const rows = [
           ...proposal.assignments.map((item) => ({ ...item, status: 'assigned' })),
@@ -373,8 +393,14 @@ export function organizationReviewTools(
         assignmentConflict: z.enum(['keep_target', 'use_source']),
       }),
       function: async (input) => {
-        const target = app.collectionProposals.find((item) => item.id === input.targetProposalId);
-        const source = app.collectionProposals.find((item) => item.id === input.sourceProposalId);
+        await refresh(input.targetProposalId);
+        await refresh(input.sourceProposalId);
+        const target = fullProposal(
+          app.collectionProposals.find((item) => item.id === input.targetProposalId),
+        );
+        const source = fullProposal(
+          app.collectionProposals.find((item) => item.id === input.sourceProposalId),
+        );
         if (!target || !source)
           throw new Error('List proposals and use exact source and target IDs.');
         const result = await mergeProposals({
@@ -405,8 +431,11 @@ export function organizationReviewTools(
         targetProjectName: z.string().min(1).max(80),
       }),
       function: async ({ proposalId, sourceProjectName, targetProjectName }) => {
-        const proposal = app.collectionProposals.find(
-          (item) => item.id === proposalId && item.status === 'pending',
+        await refresh(proposalId);
+        const proposal = fullProposal(
+          app.collectionProposals.find(
+            (item) => item.id === proposalId && item.status === 'pending',
+          ),
         );
         if (!proposal) throw new Error('Pending proposal not found.');
         const draft = editableProposal(proposal);
@@ -431,8 +460,11 @@ export function organizationReviewTools(
         summary: z.string().max(2000).nullable().default(null),
       }),
       function: async ({ proposalId, name, summary }) => {
-        const proposal = app.collectionProposals.find(
-          (item) => item.id === proposalId && item.status === 'pending',
+        await refresh(proposalId);
+        const proposal = fullProposal(
+          app.collectionProposals.find(
+            (item) => item.id === proposalId && item.status === 'pending',
+          ),
         );
         if (!proposal) throw new Error('Pending proposal not found.');
         const draft = editableProposal(proposal);
@@ -455,8 +487,11 @@ export function organizationReviewTools(
         targetCategoryName: z.string().max(80).nullable(),
       }),
       function: async ({ proposalId, action, projectName, categoryName, targetCategoryName }) => {
-        const proposal = app.collectionProposals.find(
-          (item) => item.id === proposalId && item.status === 'pending',
+        await refresh(proposalId);
+        const proposal = fullProposal(
+          app.collectionProposals.find(
+            (item) => item.id === proposalId && item.status === 'pending',
+          ),
         );
         if (!proposal) throw new Error('Pending proposal not found.');
         const draft = editableProposal(proposal);
@@ -492,7 +527,9 @@ export function organizationReviewTools(
       parameters: z.object({ proposalId: z.string(), projectName: z.string().max(80) }),
       function: async ({ proposalId, projectName }) => {
         await refresh(proposalId);
-        const proposal = app.collectionProposals.find((item) => item.id === proposalId);
+        const proposal = fullProposal(
+          app.collectionProposals.find((item) => item.id === proposalId),
+        );
         if (!proposal) throw new Error('Proposal not found.');
         const project = proposal.projects.find((item) => item.name === projectName);
         if (!project) throw new Error('Project not found in this proposal.');
@@ -514,8 +551,11 @@ export function organizationReviewTools(
         query: z.string().max(300).default(''),
       }),
       function: async ({ proposalId, recordIds, query }) => {
-        const proposal = app.collectionProposals.find(
-          (item) => item.id === proposalId && item.status === 'pending',
+        await refresh(proposalId);
+        const proposal = fullProposal(
+          app.collectionProposals.find(
+            (item) => item.id === proposalId && item.status === 'pending',
+          ),
         );
         if (!proposal) throw new Error('Pending proposal not found.');
         if (recordIds.some((id) => !proposal.unresolvedRecordIds.includes(id)))
@@ -537,7 +577,7 @@ export function organizationReviewTools(
             applied: false,
           });
         const result = await reclassifyUnresolved(proposalId, selected);
-        const saved = app.collectionProposals.find((item) => item.id === proposalId);
+        const saved = fullProposal(app.collectionProposals.find((item) => item.id === proposalId));
         const scope = new Set(
           saved?.scopeRecordIds?.length
             ? saved.scopeRecordIds
@@ -583,8 +623,10 @@ export function organizationReviewTools(
       }),
       function: async ({ proposalId, recordIds, query, projectName, status, included }) => {
         await refresh(proposalId);
-        const proposal = app.collectionProposals.find(
-          (item) => item.id === proposalId && item.status === 'pending' && !item.copyState,
+        const proposal = fullProposal(
+          app.collectionProposals.find(
+            (item) => item.id === proposalId && item.status === 'pending' && !item.copyState,
+          ),
         );
         if (!proposal)
           throw new Error('Choose an exact pending proposal without window creation in progress.');
@@ -691,8 +733,11 @@ export function organizationReviewTools(
         tagEdits,
         assignmentGroups,
       }) => {
-        const existing = app.collectionProposals.find(
-          (item) => item.id === proposalId && item.status === 'pending',
+        await refresh(proposalId);
+        const existing = fullProposal(
+          app.collectionProposals.find(
+            (item) => item.id === proposalId && item.status === 'pending',
+          ),
         );
         if (!existing) throw new Error('Read an actual pending proposal first.');
         const draft = editableProposal(existing);

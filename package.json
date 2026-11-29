@@ -1,6 +1,6 @@
 {
   "name": "tabflow",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",
+    "install:extension": "node scripts/install-extension.mjs",
     "zip": "bun scripts/package.mjs",
     "postinstall": "wxt prepare",
     "typecheck": "vue-tsc --noEmit",
@@ -17,6 +18,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:browser": "node scripts/browser-smoke.mjs",
+    "test:browser:install": "node scripts/browser-install-smoke.mjs",
     "test:browser:workspace": "node scripts/browser-workspace-smoke.mjs",
     "check": "bun run typecheck && bun run --bun lint && bun run --bun test && bun run --bun build && bun run --bun format:check",
     "package": "bun scripts/package.mjs",

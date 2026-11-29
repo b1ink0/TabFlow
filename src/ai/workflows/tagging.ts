@@ -1,7 +1,12 @@
 import { generateCompletion } from '../providers/completion';
 import { z } from 'zod';
 import { TypeSafeClient, choice } from '@typesafe-ai/sdk';
-import type { AppState, CollectionAnalysis, CollectionDraft, TabRecord } from '../../shared/types';
+import type {
+  CollectionAnalysis,
+  CollectionDraft,
+  ProposalReviewAppState,
+  TabRecord,
+} from '../../shared/types';
 import {
   TAG_CONTRACT,
   canonicalTags,
@@ -39,7 +44,7 @@ export interface TagOptions {
 class TagOccurrenceFailure extends Error {}
 
 export async function analyzeTags(
-  app: AppState,
+  app: ProposalReviewAppState,
   records: TabRecord[],
   assignments: CollectionDraft['assignments'],
   options: TagOptions,

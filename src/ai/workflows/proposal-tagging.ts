@@ -1,7 +1,11 @@
 import { analyzeTags } from './tagging';
 import { editableProposal, activeProposalScopeIds } from '../../shared/organization/proposal-edits';
 import { canonicalTags, tagHash, type TagStorage } from '../../shared/organization/tag-analysis';
-import type { AppState, CollectionAnalysis, CollectionProposal } from '../../shared/types';
+import type {
+  CollectionAnalysis,
+  CollectionProposal,
+  ProposalReviewAppState,
+} from '../../shared/types';
 import type { ReceiptWriter } from '../../shared/inference/inference-receipt';
 
 export interface ProposalTagCheckpoint {
@@ -14,7 +18,7 @@ export interface ProposalTagCheckpoint {
 
 /** Tag the frozen proposal scope without rerunning discovery or category decisions. */
 export async function tagSavedProposal(
-  app: AppState,
+  app: ProposalReviewAppState,
   proposal: CollectionProposal,
   options: {
     checkpoint: ProposalTagCheckpoint;

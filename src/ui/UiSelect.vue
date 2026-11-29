@@ -38,6 +38,9 @@ const selected = computed(
     props.modelValue ||
     (props.options.some((option) => option.value === '') ? emptyChoice.value : undefined),
 );
+const selectedColor = computed(
+  () => props.options.find((item) => item.value === props.modelValue)?.color,
+);
 </script>
 <template>
   <USelectMenu
@@ -53,7 +56,7 @@ const selected = computed(
         : {
             placeholder: 'Search options…',
             ui: {
-              base: 'rounded-md',
+              base: 'rounded-md px-2.5',
             },
           }
     "
@@ -71,8 +74,8 @@ const selected = computed(
       )
     "
     :ui="{
-      content: 'z-50 min-w-48 max-w-[calc(100vw-24px)] bg-overlay ring-line-strong',
-      item: 'flex items-center gap-2 min-h-9 rounded-md before:rounded-md text-[13px]',
+      content: 'z-50 min-w-48 max-w-[calc(100vw-24px)] bg-overlay ring-line-strong p-1',
+      item: 'flex items-center gap-2 min-h-9 rounded-md before:rounded-md text-[13px] my-0.5',
       itemWrapper: 'min-w-0 flex-1',
       itemLabel: 'min-w-0 truncate leading-5',
       itemTrailing: 'relative flex size-4 shrink-0 items-center justify-center self-center',
@@ -87,11 +90,10 @@ const selected = computed(
     "
   >
     <template v-if="iconOnly" #default><SortAscending class="size-4" /></template>
-    <template #leading
+    <template v-if="selectedColor && !iconOnly" #leading
       ><span
-        v-if="options.find((item) => item.value === modelValue)?.color"
         class="size-3 shrink-0 rounded-full border border-line-strong"
-        :style="{ backgroundColor: options.find((item) => item.value === modelValue)?.color }"
+        :style="{ backgroundColor: selectedColor }"
     /></template>
     <template #item-leading="{ item }"
       ><span

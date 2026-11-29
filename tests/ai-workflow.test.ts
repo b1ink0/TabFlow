@@ -1403,14 +1403,14 @@ describe('AI workflow coordination', () => {
     expect(last.hasMore).toBe(false);
     expect(searchAttachments(workspace, 'https://example.test/shared', 0).items).toHaveLength(50);
   });
-  it('resolves overlapping attachments without collapsing duplicate occurrences and rejects stale references', () => {
+  it('resolves overlapping attachments without collapsing duplicate occurrences and rejects stale references', async () => {
     const workspace = {
       ...app,
       records: [record, { ...record, id: 'duplicate', tags: ['source'] }],
       tagVocabulary: ['unused'],
     };
     expect(
-      resolveAttachments(workspace, [
+      await resolveAttachments(workspace, [
         { kind: 'window', id: '1', label: 'Window' },
         { kind: 'tab', id: record.id, label: 'Tab' },
       ]),
@@ -1422,21 +1422,21 @@ describe('AI workflow coordination', () => {
       recordIds: [record.id, 'duplicate'],
     };
     expect(
-      resolveAttachments(
+      await resolveAttachments(
         { ...workspace, records: [...workspace.records, { ...record, id: 'later-tab' }] },
         [selection],
       ),
     ).toEqual([record.id, 'duplicate']);
-    expect(() => resolveAttachments({ ...workspace, records: [record] }, [selection])).toThrow(
-      'no longer open',
-    );
+    await expect(
+      resolveAttachments({ ...workspace, records: [record] }, [selection]),
+    ).rejects.toThrow('no longer open');
 
     expect(
-      resolveAttachments(workspace, [{ kind: 'tag', id: 'unused', label: 'Unused tag' }]),
+      await resolveAttachments(workspace, [{ kind: 'tag', id: 'unused', label: 'Unused tag' }]),
     ).toEqual([]);
-    expect(() =>
+    await expect(
       resolveAttachments(workspace, [{ kind: 'tab', id: 'gone', label: 'Closed tab' }]),
-    ).toThrow('no longer available');
+    ).rejects.toThrow('no longer available');
   });
   it('combines direct tag/note edits without classifier calls and refuses targets outside attached scope', async () => {
     let requests = 0;

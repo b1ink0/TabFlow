@@ -14,7 +14,7 @@ if (
 )
   throw new Error('Unsafe fixture directory.');
 const extension = path.join(temporary, 'extension');
-await cp(path.resolve('.output/chrome-mv3'), extension, { recursive: true });
+await cp(path.resolve('.output/build/chrome-mv3'), extension, { recursive: true });
 const manifestPath = path.join(extension, 'manifest.json');
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 manifest.host_permissions = ['http://127.0.0.1/*'];
@@ -54,6 +54,30 @@ try {
   assert(original);
   const project = await call('project', { name: 'Fixture research' });
   const category = await call('category', { projectId: project.id, name: 'References' });
+  const beforeNew = new Set((await call('state')).records.map((record) => record.id));
+  await call('createProjectTab', { projectId: project.id, categoryId: category.id });
+  const scopedState = await call('state');
+  const scopedTab = scopedState.records.find(
+    (record) => !beforeNew.has(record.id) && record.nativeNewTab,
+  );
+  assert(scopedTab, 'A new tab in an empty category must be tracked');
+  assert.equal(
+    scopedState.memberships.find((item) => item.recordId === scopedTab.id)?.categoryId,
+    category.id,
+  );
+  await dashboard.evaluate(({ id, url }) => chrome.tabs.update(id, { url }), {
+    id: scopedTab.tabId,
+    url: `${base}/category-tab`,
+  });
+  await dashboard.waitForFunction(async ({ id, url }) => (await chrome.tabs.get(id)).url === url, {
+    id: scopedTab.tabId,
+    url: `${base}/category-tab`,
+  });
+  const afterNavigation = await call('state');
+  assert.equal(
+    afterNavigation.memberships.find((item) => item.recordId === scopedTab.id)?.categoryId,
+    category.id,
+  );
   await call('assignMembership', {
     recordIds: [original.id],
     projectId: project.id,

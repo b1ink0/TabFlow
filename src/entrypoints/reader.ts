@@ -2,6 +2,8 @@ import { defineUnlistedScript } from 'wxt/utils/define-unlisted-script';
 import type { PageContent } from '../shared/types';
 export default defineUnlistedScript(() => {
   if (globalThis.__tabloomReader) return;
+  // Unsaved input follows the classic suspender model: a trusted typing signal.
+  // HTML defaultValue diffs are not trusted because pages pre-fill inputs programmatically.
   let dirty = false;
   document.addEventListener(
     'input',
@@ -16,6 +18,14 @@ export default defineUnlistedScript(() => {
     },
     true,
   );
+  // A submitted form is saved work; classic saves clear the typed-input signal.
+  document.addEventListener(
+    'submit',
+    (event) => {
+      if (event.isTrusted) dirty = false;
+    },
+    true,
+  );
   globalThis.__tabloomReader = (limit: number): PageContent => {
     const scope = document.querySelector('main,article,[role="main"]') || document.body;
     const clone = scope?.cloneNode(true) as HTMLElement | undefined;
@@ -24,31 +34,9 @@ export default defineUnlistedScript(() => {
         'script,style,noscript,nav,footer,header,input,textarea,select,[contenteditable],[hidden],[aria-hidden="true"]',
       )
       .forEach((n) => n.remove());
+    // Muted or autoplaying media does not block suspension; only real playback does.
     const playing = [...document.querySelectorAll<HTMLMediaElement>('video,audio')].some(
-      (m) => !m.paused && !m.ended,
-    );
-    const changed = [
-      ...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input,textarea'),
-    ].some((n) =>
-      n instanceof HTMLInputElement && ['checkbox', 'radio'].includes(n.type)
-        ? n.checked !== n.defaultChecked
-        : n.value !== n.defaultValue,
-    );
-    const changedSelect = [...document.querySelectorAll<HTMLSelectElement>('select')].some(
-      (select) => {
-        const options = [...select.options];
-        const hasDefault = options.some((option) => option.defaultSelected);
-        const implicitDefault = options.findIndex(
-          (option) =>
-            !option.disabled &&
-            !(option.parentElement instanceof HTMLOptGroupElement && option.parentElement.disabled),
-        );
-        return options.some(
-          (option, index) =>
-            option.selected !==
-            (hasDefault ? option.defaultSelected : !select.multiple && index === implicitDefault),
-        );
-      },
+      (m) => !m.paused && !m.ended && !m.muted,
     );
     return {
       title: document.title,
@@ -63,7 +51,7 @@ export default defineUnlistedScript(() => {
       capturedAt: Date.now(),
       url: location.href,
       scroll: scrollY,
-      dirty: dirty || changed || changedSelect,
+      dirty,
       playing,
     };
   };

@@ -17,7 +17,7 @@ TabFlow is a Chromium Manifest V3 extension built with WXT, Vue and TypeScript. 
 
 Shared modules are grouped by domain, with pure cross-domain helpers in `src/shared/utils`. AI modules separate `runtime`, `providers`, `tools`, `workflows`, `context` and `inference` responsibilities.
 
-Views send typed RPC requests to the background coordinator. Browser mutations are serialized there, where current identities, permissions and target protections are checked. Metadata operations use database transactions. Zod validates messages, model output and imported data at the boundary.
+Views send typed RPC requests to the background coordinator. Browser mutations are serialized there, where current identities, permissions and target protections are checked. Focusing a tab is handled directly. Metadata operations use database transactions. Zod validates messages, model output and imported data at the boundary.
 
 ## Workspace model
 
@@ -25,7 +25,7 @@ Each tab occurrence has a persistent UUID. Browser tab, window and group IDs are
 
 Project/category membership is independent of native window/group placement. Tags connect records across projects. A UUID parent reference and optional branch name form a hierarchy independent of both. Graph edits validate cycles and a maximum depth of five. Copied records remap their references.
 
-The UI receives serialized workspace snapshots. Unchanged subtrees retain reactive identity, allowing background synchronization without replacing active editors or search results. Large searches and lists use bounded work and pagination. Shared display preferences retain ordering and collapsed state.
+The UI receives serialized workspace snapshots, including cached text previews and proposal summaries. Full proposal drafts load on demand. Unchanged subtrees retain reactive identity, allowing background synchronization without replacing active editors or search results. Large searches and lists use bounded work and pagination. Shared display preferences retain ordering and collapsed state.
 
 ## Operation invariants
 

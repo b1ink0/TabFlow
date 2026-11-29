@@ -7,6 +7,7 @@ import { useDialog } from '../../stores/dialog';
 import { cleanPageLink } from '../../shared/tabs/urls';
 import { workspaceEditBaseline, type WorkspaceEdit } from '../../shared/workspace/workspace-edits';
 import { tabAncestors } from '../../shared/tabs/tab-tree';
+import { useAssignmentDialog } from './use-assignment-dialog';
 export function useTabCommands(record: Ref<TabRecord>) {
   const store = useWorkspace();
   const dialog = useDialog();
@@ -73,7 +74,7 @@ export function useTabCommands(record: Ref<TabRecord>) {
         command,
         expected: { url: target.url, navigationVersion: target.navigationVersion },
       });
-      store.notify(operation.pauseReason || operation.summary);
+      if (operation.pauseReason) store.notify(operation.pauseReason);
       await store.refresh();
       const createdId = operation.tabCommand?.created?.recordId;
       if (createdId && (command === 'new' || command === 'duplicate')) {
@@ -99,7 +100,6 @@ export function useTabCommands(record: Ref<TabRecord>) {
       await navigator.clipboard.writeText(
         clean ? cleanPageLink(record.value.url) : record.value.url,
       );
-      store.notify(clean ? 'Clean link copied' : 'Link copied');
     });
   }
   return computed<DropdownMenuItem[]>(() => [
@@ -151,6 +151,7 @@ export function useTabContext() {
 export function useTabPlacement(record: Ref<TabRecord>) {
   const store = useWorkspace();
   const dialog = useDialog();
+  const assignment = useAssignmentDialog();
   async function apply(type: 'move' | 'group' | 'ungroup' | 'reorder' | 'pin' | 'mute') {
     const target = record.value;
     const action: PlanAction = { type, recordIds: [target.id] };
@@ -203,32 +204,16 @@ export function useTabPlacement(record: Ref<TabRecord>) {
   }
   async function assign() {
     const target = record.value;
-    const choices = [
-      { label: 'Inbox', value: 'inbox' },
-      ...(store.app?.projects || []).map((item) => ({
-        label: item.name,
-        value: `project:${item.id}`,
-      })),
-      ...(store.app?.categories || []).map((item) => ({
-        label: `${store.app?.projects.find((project) => project.id === item.projectId)?.name || 'Project'} / ${item.name}`,
-        value: `category:${item.id}`,
-      })),
-    ];
-    const value = await dialog.ask('Assign project or category', [
-      { name: 'destination', label: 'Destination', options: choices },
-    ]);
+    const value = await assignment.ask(target);
     if (!value) return;
-    const category = store.app?.categories.find(
-      (item) => `category:${item.id}` === value.destination,
-    );
-    const project = store.app?.projects.find((item) => `project:${item.id}` === value.destination);
     await store.run(async () => {
       await rpc('assignMembership', {
         recordIds: [target.id],
-        projectId: category?.projectId || project?.id || null,
-        categoryId: category?.id || null,
+        projectId: value.projectId || null,
+        categoryId: value.projectId ? value.categoryId || null : null,
         expected: { [target.id]: { url: target.url, navigationVersion: target.navigationVersion } },
       });
+      await assignment.addTags([target], value.tags);
       await store.refresh();
     });
   }

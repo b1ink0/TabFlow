@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { refDebounced } from '@vueuse/core';
+import UContextMenu, { type ContextMenuItem } from '@nuxt/ui/components/ContextMenu.vue';
 import CategoryActions from '../projects/CategoryActions.vue';
 import UiSearchInput from '../../ui/UiSearchInput.vue';
 import UiSelect from '../../ui/UiSelect.vue';
 import UiButton from '../../ui/UiButton.vue';
 import { useWorkspace } from '../../stores/workspace';
+import { useDialog } from '../../stores/dialog';
 import { rpc } from '../../shared/rpc';
 const store = useWorkspace();
+const dialog = useDialog();
+const categoryMenus = ref<Record<string, ContextMenuItem[]>>({});
 const query = ref(''),
   settled = refDebounced(query, 160),
   projectId = ref(''),
@@ -57,28 +61,33 @@ async function restore() {
     <UiButton v-if="changeId" size="small" variant="ghost" class="self-start" @click="restore">{{
       undone ? 'Redo category change' : 'Undo category change'
     }}</UiButton>
-    <div
+    <UContextMenu
       v-for="category in rows.slice(0, limit)"
       :key="category.id"
-      class="flex min-w-0 items-center gap-2 border-b border-line py-2"
+      :items="categoryMenus[category.id] || []"
+      :modal="false"
+      :content="{ onCloseAutoFocus: dialog.protectFocus }"
     >
-      <div class="flex min-w-0 flex-1 flex-col gap-1">
-        <span class="break-words text-sm">{{ category.name }}</span
-        ><span class="text-xs text-muted"
-          >{{ store.app?.projects.find((project) => project.id === category.projectId)?.name }} ·
-          {{ store.app?.memberships.filter((item) => item.categoryId === category.id).length }}
-          tabs</span
-        >
+      <div class="flex min-w-0 items-center gap-2 border-b border-line py-2">
+        <div class="flex min-w-0 flex-1 flex-col gap-1">
+          <span class="break-words text-sm">{{ category.name }}</span
+          ><span class="text-xs text-muted"
+            >{{ store.app?.projects.find((project) => project.id === category.projectId)?.name }} ·
+            {{ store.app?.memberships.filter((item) => item.categoryId === category.id).length }}
+            tabs</span
+          >
+        </div>
+        <CategoryActions
+          :category="category"
+          @menu-items="categoryMenus[category.id] = $event"
+          @edit="edit(category.projectId)"
+          @changed="
+            changeId = $event;
+            undone = false;
+          "
+        />
       </div>
-      <CategoryActions
-        :category="category"
-        @edit="edit(category.projectId)"
-        @changed="
-          changeId = $event;
-          undone = false;
-        "
-      />
-    </div>
+    </UContextMenu>
     <p v-if="!rows.length" class="text-xs text-muted">No matching categories.</p>
     <UiButton v-if="rows.length > limit" size="small" @click="limit += 50"
       >More categories</UiButton

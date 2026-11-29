@@ -8,7 +8,7 @@ const chromiumPath = process.env.TABFLOW_CHROMIUM_PATH || process.env.TABLOOM_CH
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'docs/images');
-const builtAt = (await stat(path.join(root, '.output/chrome-mv3/manifest.json'))).mtimeMs;
+const builtAt = (await stat(path.join(root, '.output/build/chrome-mv3/manifest.json'))).mtimeMs;
 execFileSync(process.execPath, [path.join(root, 'scripts/ui-smoke.mjs')], {
   cwd: root,
   env: { ...process.env, TABFLOW_UI_FOCUS: 'docs' },
@@ -32,40 +32,58 @@ try {
   });
   await page.route('**/*', (route) => route.abort());
   const sources = {};
-  for (const name of captures) {
-    const source = path.join(root, 'artifacts', `docs-${name}.png`);
-    if ((await stat(source)).mtimeMs < builtAt) throw Error(`Stale documentation capture: ${name}`);
-    sources[name] = `data:image/png;base64,${(await readFile(source)).toString('base64')}`;
-    // Clip actual PNG pixels, not README CSS: all exports retain transparent corners.
-    const png = await page.evaluate(async (src) => {
-      const image = document.createElement('img');
-      image.src = src;
-      await image.decode();
-      const canvas = document.createElement('canvas');
-      canvas.width = image.width;
-      canvas.height = image.height;
-      const context = canvas.getContext('2d');
-      context.beginPath();
-      context.roundRect(0, 0, canvas.width, canvas.height, 16);
-      context.clip();
-      context.drawImage(image, 0, 0);
-      return canvas.toDataURL('image/png').split(',')[1];
-    }, sources[name]);
-    await writeFile(path.join(output, `${name}.png`), Buffer.from(png, 'base64'));
-  }
+  for (const name of captures)
+    for (const theme of ['dark', 'light']) {
+      const suffix = theme === 'light' ? '-light' : '';
+      const source = path.join(root, 'artifacts', `docs-${name}${suffix}.png`);
+      if ((await stat(source)).mtimeMs < builtAt)
+        throw Error(`Stale documentation capture: ${name}`);
+      sources[`${name}${suffix}`] =
+        `data:image/png;base64,${(await readFile(source)).toString('base64')}`;
+      const png = await page.evaluate(
+        async ({ src, theme }) => {
+          const image = document.createElement('img');
+          image.src = src;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = image.width;
+          canvas.height = image.height;
+          const context = canvas.getContext('2d');
+          context.beginPath();
+          context.roundRect(0, 0, canvas.width, canvas.height, 16);
+          context.clip();
+          context.drawImage(image, 0, 0);
+          context.strokeStyle = theme === 'dark' ? '#626262' : '#a9a9a9';
+          context.lineWidth = 4;
+          context.stroke();
+          return canvas.toDataURL('image/png').split(',')[1];
+        },
+        { src: sources[`${name}${suffix}`], theme },
+      );
+      await writeFile(path.join(output, `${name}${suffix}.png`), Buffer.from(png, 'base64'));
+    }
   await page.setContent(await readFile(path.join(root, 'scripts/docs/overview.html'), 'utf8'));
   await page.addStyleTag({
     content: await readFile(path.join(root, 'scripts/docs/overview.css'), 'utf8'),
   });
-  await page.locator('.sidebar img').evaluate(async (image, src) => {
-    image.src = src;
-    await image.decode();
-  }, sources.sidebar);
-  await page.screenshot({
-    path: path.join(output, 'overview.png'),
-    omitBackground: true,
-    animations: 'disabled',
-  });
+  for (const theme of ['dark', 'light']) {
+    const suffix = theme === 'light' ? '-light' : '';
+    await page.locator('body').evaluate((body, theme) => (body.dataset.theme = theme), theme);
+    const reference = `data:image/png;base64,${(await readFile(path.join(root, 'scripts/docs/reference', `vue-${theme}.png`))).toString('base64')}`;
+    await page.locator('.page img').evaluate(async (image, src) => {
+      image.src = src;
+      await image.decode();
+    }, reference);
+    await page.locator('.sidebar img').evaluate(async (image, src) => {
+      image.src = src;
+      await image.decode();
+    }, sources[`sidebar${suffix}`]);
+    await page.screenshot({
+      path: path.join(output, `overview${suffix}.png`),
+      omitBackground: true,
+      animations: 'disabled',
+    });
+  }
   console.log('Rounded PNG gallery generated from current app captures.');
 } finally {
   await browser.close();

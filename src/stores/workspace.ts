@@ -35,9 +35,23 @@ export const useWorkspace = defineStore('workspace', () => {
     loading = ref(false),
     loadError = ref(''),
     notice = ref(''),
-    notification = ref<{ sequence: number; message: string; error: boolean }>(),
+    notification = ref<{
+      sequence: number;
+      message: string;
+      error: boolean;
+      action?: { label: string; run: () => void };
+    }>(),
     search = ref(''),
     filters = ref(readTabFilters(new URLSearchParams(browserWindow?.location.search || '')));
+  const projectFilters = ref(emptyTabFilters());
+  const activeFilterScope = ref<'tabs' | 'projects'>('tabs');
+  const activeFilters = computed({
+    get: () => (activeFilterScope.value === 'projects' ? projectFilters.value : filters.value),
+    set: (value: TabFilters) => {
+      if (activeFilterScope.value === 'projects') projectFilters.value = value;
+      else filters.value = value;
+    },
+  });
   const projectFilter = computed({
     get: () => filters.value.projectId[0] || null,
     set: (id: string | null) => {
@@ -46,9 +60,16 @@ export const useWorkspace = defineStore('workspace', () => {
     },
   });
   const savedViews = useStorage<
-    Array<{ id: string; name: string; filters: TabFilters; search: string }>
+    Array<{
+      id: string;
+      name: string;
+      filters: TabFilters;
+      search: string;
+      scope?: 'tabs' | 'projects';
+    }>
   >('tabflow.savedTabViews', []);
   const projectSection = useStorage('tabflow.projects.section', 'tabs');
+  const hideEmptyCategories = useStorage('tabflow.workspace.hideEmptyCategories', false);
   const projectSort = useStorage<'manual' | 'name' | 'recent' | 'count'>(
     'tabflow.projects.sort',
     'manual',
@@ -106,12 +127,16 @@ export const useWorkspace = defineStore('workspace', () => {
 
   const assistantContext = ref<{ recordIds: string[] }>();
   const revealRequest = ref<{ id: string }>();
+  // The workspace view decides whether search or filters must be cleared, so a
+  // target visible under them is revealed without wiping the user's constraints.
   function revealTab(id: string) {
-    search.value = '';
-    clearFilters();
     revealRequest.value = { id };
     show('tabs');
   }
+  function clearReveal() {
+    revealRequest.value = undefined;
+  }
+  const panelProject = ref<{ id: string; name: string } | null>(null);
   function askAssistant(recordIds: string[]) {
     assistantContext.value = {
       recordIds: [...new Set(recordIds)].filter((id) =>
@@ -139,6 +164,13 @@ export const useWorkspace = defineStore('workspace', () => {
   function clearFilters() {
     filters.value = emptyTabFilters();
   }
+  function clearProjectFilters() {
+    projectFilters.value = emptyTabFilters();
+  }
+  function clearActiveFilters() {
+    if (activeFilterScope.value === 'projects') clearProjectFilters();
+    else clearFilters();
+  }
   function filterTag(tag: string) {
     filters.value = { ...filters.value, tags: [tag], untagged: false };
   }
@@ -150,6 +182,16 @@ export const useWorkspace = defineStore('workspace', () => {
       filters.value.categoryId.length ||
       filters.value.groupId.length ||
       filters.value.windowId.length,
+    ),
+  );
+  const hasProjectFilters = computed(() =>
+    Boolean(
+      projectFilters.value.tags.length ||
+      projectFilters.value.untagged ||
+      projectFilters.value.projectId.length ||
+      projectFilters.value.categoryId.length ||
+      projectFilters.value.groupId.length ||
+      projectFilters.value.windowId.length,
     ),
   );
   const draggingTabs = ref(false);
@@ -209,9 +251,14 @@ export const useWorkspace = defineStore('workspace', () => {
       app.value,
     ).filter((record) => !searchMatches.value || searchMatches.value.has(record.id)),
   );
-  function notify(message: string, error = false) {
+  function notify(message: string, error = false, action?: { label: string; run: () => void }) {
     notice.value = message;
-    notification.value = { sequence: (notification.value?.sequence || 0) + 1, message, error };
+    notification.value = {
+      sequence: (notification.value?.sequence || 0) + 1,
+      message,
+      error,
+      ...(action ? { action } : {}),
+    };
   }
   async function run<T>(task: () => Promise<T>): Promise<T | undefined> {
     try {
@@ -226,7 +273,9 @@ export const useWorkspace = defineStore('workspace', () => {
   let activationRevision = 0,
     focusSequence = 0;
   const recentActivations = new Map<number, { tabId: number; revision: number }>();
+  const lastActivation = ref<{ tabId: number; windowId: number }>();
   function noteTabActivated(info: chrome.tabs.OnActivatedInfo) {
+    lastActivation.value = { tabId: info.tabId, windowId: info.windowId };
     const target = records.value.find(
       (record) => record.live && record.tabId === info.tabId && record.windowId === info.windowId,
     );
@@ -350,11 +399,26 @@ export const useWorkspace = defineStore('workspace', () => {
     const result = await rpc('apply', { summary, actions, expected });
     const failed = result.results.find((r) => !r.ok);
     const skipped = result.results.flatMap((r) => r.outcomes || []).filter((r) => r.skipped);
+    const blocked = skipped.find((r) => /Unsaved input|Playing media/.test(r.skipped || ''));
+    const forceable = actions.some((a) => a.type === 'suspend' && !a.force);
     notify(
       (result.queued && result.status === 'running'
         ? `${summary} queued. Progress and pause controls are shown in the workspace.`
         : failed?.error) ||
         `${summary}${skipped.length ? ` · ${skipped.length} skipped (${skipped[0]?.skipped})` : ' · undo available'}`,
+      false,
+      !failed && blocked && forceable
+        ? {
+            label: 'Force suspend',
+            run: () =>
+              void run(() =>
+                apply(
+                  actions.map((a) => (a.type === 'suspend' ? { ...a, force: true } : a)),
+                  'Force suspend tab',
+                ),
+              ),
+          }
+        : undefined,
     );
     await refresh();
     return result;
@@ -469,6 +533,9 @@ export const useWorkspace = defineStore('workspace', () => {
     treeRows,
     revealRequest,
     revealTab,
+    clearReveal,
+    lastActivation,
+    panelProject,
     backupBusy,
     backupProgress,
     importBackupFile,
@@ -486,6 +553,7 @@ export const useWorkspace = defineStore('workspace', () => {
     projectFilter,
     activeProject,
     projectSection,
+    hideEmptyCategories,
     projectSort,
     orderedProjects,
     moveProject,
@@ -494,8 +562,14 @@ export const useWorkspace = defineStore('workspace', () => {
     askAssistant,
     filters,
     hasFilters,
+    hasProjectFilters,
     savedViews,
     clearFilters,
+    clearProjectFilters,
+    clearActiveFilters,
+    projectFilters,
+    activeFilterScope,
+    activeFilters,
     filterTag,
     selected,
     collapsedWindows,

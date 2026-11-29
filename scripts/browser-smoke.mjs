@@ -48,9 +48,13 @@ await writeFile(
   path.join(legacyExtension, 'suspended.html'),
   '<!doctype html><title>Legacy sleeping page</title><p>Migration fixture; original site is not loaded.</p>',
 );
-await cp(path.resolve(process.env.TABLOOM_EXTENSION_ROOT || '.output/chrome-mv3'), extension, {
-  recursive: true,
-});
+await cp(
+  path.resolve(process.env.TABLOOM_EXTENSION_ROOT || '.output/build/chrome-mv3'),
+  extension,
+  {
+    recursive: true,
+  },
+);
 const manifest = JSON.parse(await readFile(path.join(extension, 'manifest.json'), 'utf8'));
 const devServer = process.env.TABLOOM_DEV_SERVER_URL;
 if (devServer)

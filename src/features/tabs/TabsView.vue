@@ -16,6 +16,7 @@ import { rpc } from '../../shared/rpc';
 import { COLORS } from '../../shared/model';
 const store = useWorkspace(),
   dialog = useDialog();
+store.activeFilterScope = 'tabs';
 const externalDialog = ref<InstanceType<typeof ExternalClassificationDialog>>();
 const batchActions = computed(() => [
   { label: 'Classify selected tabs externally', onSelect: () => externalDialog.value?.show() },

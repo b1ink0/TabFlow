@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tagSavedProposal, type ProposalTagCheckpoint } from '../src/ai/workflows/proposal-tagging';
 import { DEFAULTS, newRecord, validateCollectionDraft } from '../src/shared/model';
-import type { AppState, CollectionAnalysis, CollectionProposal } from '../src/shared/types';
+import type {
+  CollectionAnalysis,
+  CollectionProposal,
+  ProposalReviewAppState,
+} from '../src/shared/types';
 import type { TagAnalysis } from '../src/shared/organization/tag-analysis';
 
 function fixture(count = 335, assigned = 283) {
@@ -41,7 +45,7 @@ function fixture(count = 335, assigned = 283) {
     })),
     unresolvedRecordIds: records.slice(assigned).map((record) => record.id),
   };
-  const app: AppState = {
+  const app: ProposalReviewAppState = {
     records,
     collectionProposals: [proposal],
     windows: [],

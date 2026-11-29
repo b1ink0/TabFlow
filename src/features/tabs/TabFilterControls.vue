@@ -6,29 +6,31 @@ import {
   PhCaretRight as ChevronRight,
 } from '@phosphor-icons/vue';
 import UiButton from '../../ui/UiButton.vue';
-import USelectMenu from '@nuxt/ui/components/SelectMenu.vue';
+import UiMultiSelect from '../../ui/UiMultiSelect.vue';
 import UiSelect from '../../ui/UiSelect.vue';
 import UiTagChecklist from '../../ui/UiTagChecklist.vue';
+import UiCheckbox from '../../ui/UiCheckbox.vue';
 
 import { useWorkspace } from '../../stores/workspace';
 import { useDialog } from '../../stores/dialog';
 const store = useWorkspace(),
   dialog = useDialog();
+defineProps<{ showEmptyCategories?: boolean }>();
 const open = ref(false);
 function clearFilters() {
-  store.clearFilters();
+  store.clearActiveFilters();
   open.value = false;
 }
 const saved = ref(''),
   active = ref('');
 const count = computed(
   () =>
-    store.filters.tags.length +
-    Number(store.filters.untagged) +
-    store.filters.projectId.length +
-    store.filters.categoryId.length +
-    store.filters.groupId.length +
-    store.filters.windowId.length,
+    store.activeFilters.tags.length +
+    Number(store.activeFilters.untagged) +
+    store.activeFilters.projectId.length +
+    store.activeFilters.categoryId.length +
+    store.activeFilters.groupId.length +
+    store.activeFilters.windowId.length,
 );
 function choices(items: Array<{ label: string; value: string }>, selected: string[]) {
   return [
@@ -41,20 +43,22 @@ function choices(items: Array<{ label: string; value: string }>, selected: strin
 const projects = computed(() =>
   choices(
     (store.app?.projects || []).map((p) => ({ label: p.name, value: p.id })),
-    store.filters.projectId,
+    store.activeFilters.projectId,
   ),
 );
 const categories = computed(() =>
   choices(
     (store.app?.categories || [])
       .filter(
-        (c) => !store.filters.projectId.length || store.filters.projectId.includes(c.projectId),
+        (c) =>
+          !store.activeFilters.projectId.length ||
+          store.activeFilters.projectId.includes(c.projectId),
       )
       .map((c) => ({
         label: `${store.app?.projects.find((p) => p.id === c.projectId)?.name} / ${c.name}`,
         value: c.id,
       })),
-    store.filters.categoryId,
+    store.activeFilters.categoryId,
   ),
 );
 const groups = computed(() =>
@@ -66,13 +70,13 @@ const groups = computed(() =>
         value: String(g.id),
       })),
     ],
-    store.filters.groupId,
+    store.activeFilters.groupId,
   ),
 );
 const windows = computed(() =>
   choices(
     (store.app?.windows || []).map((w, i) => ({ label: `Window ${i + 1}`, value: String(w.id) })),
-    store.filters.windowId,
+    store.activeFilters.windowId,
   ),
 );
 async function save() {
@@ -85,8 +89,9 @@ async function save() {
     {
       id,
       name: name.slice(0, 80),
-      filters: JSON.parse(JSON.stringify(store.filters)),
+      filters: JSON.parse(JSON.stringify(store.activeFilters)),
       search: store.search,
+      scope: store.activeFilterScope,
     },
   ];
   saved.value = id;
@@ -101,7 +106,8 @@ function load(id: string) {
     const value = filters[key];
     if (!Array.isArray(value)) filters[key] = value ? [value] : [];
   }
-  store.filters = filters;
+  if (view.scope === 'projects') store.projectFilters = filters;
+  else store.filters = filters;
   store.search = view.search;
 }
 </script>
@@ -135,7 +141,7 @@ function load(id: string) {
               label: 'Project',
               value:
                 projects
-                  .filter((item) => store.filters.projectId.includes(item.value))
+                  .filter((item) => store.activeFilters.projectId.includes(item.value))
                   .map((item) => item.label)
                   .join(', ') || 'All',
             },
@@ -144,7 +150,7 @@ function load(id: string) {
               label: 'Category',
               value:
                 categories
-                  .filter((item) => store.filters.categoryId.includes(item.value))
+                  .filter((item) => store.activeFilters.categoryId.includes(item.value))
                   .map((item) => item.label)
                   .join(', ') || 'All',
             },
@@ -152,16 +158,17 @@ function load(id: string) {
               key: 'tags',
               label: 'Tags',
               value:
-                [...(store.filters.untagged ? ['Untagged'] : []), ...store.filters.tags].join(
-                  ', ',
-                ) || 'All',
+                [
+                  ...(store.activeFilters.untagged ? ['Untagged'] : []),
+                  ...store.activeFilters.tags,
+                ].join(', ') || 'All',
             },
             {
               key: 'window',
               label: 'Window',
               value:
                 windows
-                  .filter((item) => store.filters.windowId.includes(item.value))
+                  .filter((item) => store.activeFilters.windowId.includes(item.value))
                   .map((item) => item.label)
                   .join(', ') || 'All',
             },
@@ -170,7 +177,7 @@ function load(id: string) {
               label: 'Native group',
               value:
                 groups
-                  .filter((item) => store.filters.groupId.includes(item.value))
+                  .filter((item) => store.activeFilters.groupId.includes(item.value))
                   .map((item) => item.label)
                   .join(', ') || 'All',
             },
@@ -198,59 +205,47 @@ function load(id: string) {
             />
           </button>
           <div v-if="active === item.key" class="flex flex-col gap-2 px-2 pb-2">
-            <USelectMenu
+            <UiMultiSelect
               v-if="active === 'project'"
-              v-model="store.filters.projectId"
-              multiple
-              value-key="value"
-              placeholder="All"
+              v-model="store.activeFilters.projectId"
               :items="projects"
               aria-label="Filter by project"
               @update:model-value="
-                store.filters.categoryId = store.filters.categoryId.filter(
+                store.activeFilters.categoryId = store.activeFilters.categoryId.filter(
                   (id) =>
                     categories.some((item) => item.value === id) &&
                     store.app?.categories.some(
                       (item) =>
                         item.id === id &&
-                        (!store.filters.projectId.length ||
-                          store.filters.projectId.includes(item.projectId)),
+                        (!store.activeFilters.projectId.length ||
+                          store.activeFilters.projectId.includes(item.projectId)),
                     ),
                 )
               "
             />
-            <USelectMenu
+            <UiMultiSelect
               v-else-if="active === 'category'"
-              v-model="store.filters.categoryId"
-              multiple
-              value-key="value"
-              placeholder="All"
+              v-model="store.activeFilters.categoryId"
               :items="categories"
               aria-label="Filter by category"
             />
             <UiTagChecklist
               v-else-if="active === 'tags'"
-              v-model="store.filters.tags"
-              v-model:mode="store.filters.mode"
-              v-model:untagged="store.filters.untagged"
+              v-model="store.activeFilters.tags"
+              v-model:mode="store.activeFilters.mode"
+              v-model:untagged="store.activeFilters.untagged"
               combine-untagged
               :options="store.tagVocabulary"
             />
-            <USelectMenu
+            <UiMultiSelect
               v-else-if="active === 'window'"
-              v-model="store.filters.windowId"
-              multiple
-              value-key="value"
-              placeholder="All"
+              v-model="store.activeFilters.windowId"
               :items="windows"
               aria-label="Filter by window"
             />
-            <USelectMenu
+            <UiMultiSelect
               v-else-if="active === 'group'"
-              v-model="store.filters.groupId"
-              multiple
-              value-key="value"
-              placeholder="All"
+              v-model="store.activeFilters.groupId"
               :items="groups"
               aria-label="Filter by native group"
             />
@@ -277,13 +272,17 @@ function load(id: string) {
             >
           </div>
         </template>
+        <label v-if="showEmptyCategories" class="flex min-h-9 items-center gap-2 px-2 text-[13px]">
+          <UiCheckbox v-model="store.hideEmptyCategories" label="Hide empty categories" />
+          Hide empty categories
+        </label>
         <div class="flex gap-2 border-t border-line pt-2">
           <UiButton size="small" variant="ghost" @click="store.run(save)">Save view</UiButton
           ><UiButton
             size="small"
             variant="ghost"
             @click="
-              store.clearFilters();
+              store.clearActiveFilters();
               store.search = '';
               saved = '';
               open = false;

@@ -8,7 +8,10 @@ import {
   exportAssistantState,
   importAssistantState,
 } from './assistant-portable';
-import { mergeProposalDrafts } from '../shared/organization/proposal-edits';
+import {
+  collectionProposalSummary,
+  mergeProposalDrafts,
+} from '../shared/organization/proposal-edits';
 import {
   resolveTagReview,
   tagAnalysisSchema,
@@ -430,6 +433,7 @@ export async function saveSession(replaceMissing = false): Promise<SessionSummar
   await db.put('snapshots', saved);
   await db.put('sessions', { id: 'current', snapshot: saved });
   await db.put('sessions', { id: 'recovery', snapshot: saved });
+  await pruneSnapshots(await settings());
   return (await savedSessionSummary(records))!;
 }
 async function resumeSavedSnapshot(saved: Snapshot, ids?: string[], sameBrowserUpdate = false) {
@@ -614,6 +618,11 @@ export async function state(): Promise<AppState> {
       .filter((r) => r.live)
       .map((record) => ({
         ...record,
+        // The workspace searches a text preview; full cached page text stays in
+        // the database so large collections do not slow every refresh.
+        content: record.content
+          ? { ...record.content, text: record.content.text.slice(0, 2000) }
+          : record.content,
         projectId: membershipMap.has(record.id)
           ? membershipMap.get(record.id)!.projectId
           : record.projectId,
@@ -624,7 +633,9 @@ export async function state(): Promise<AppState> {
     categories,
     memberships,
     proposals: proposals.sort((a, b) => b.createdAt - a.createdAt),
-    collectionProposals: collectionProposals.sort((a, b) => b.createdAt - a.createdAt),
+    collectionProposals: collectionProposals
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((proposal) => collectionProposalSummary(proposal)),
     organizationJobs: organizationJobs
       .filter((job) => ['queued', 'running', 'error'].includes(job.status))
       .sort((a, b) => b.createdAt - a.createdAt)
@@ -742,6 +753,22 @@ async function currentRecord(id: string) {
   if (original !== r.url) throw new Error('Tab navigated; refresh before continuing.');
   return { r, tab };
 }
+async function forceRecord(id: string) {
+  const r = await db.get('records', id);
+  if (!r?.live || r.tabId === undefined) throw new Error('This tab is no longer open.');
+  const tab = await chrome.tabs.get(r.tabId);
+  const destination = tab.pendingUrl || tab.url;
+  if (!destination) throw new Error('This tab has no page address to suspend.');
+  const original = suspendedInfo(destination, origin)?.url || destination;
+  if (original !== r.url) {
+    r.content = null;
+    r.navigationVersion = (r.navigationVersion || 0) + 1;
+    r.url = original;
+    r.title = tab.title || r.title;
+    await db.put('records', r);
+  }
+  return { r, tab };
+}
 async function readPage(tab: chrome.tabs.Tab, config: Settings) {
   if (!pageURL(tab.url)) throw new Error('Page is suspended or cannot be inspected.');
   const pattern = `${new URL(tab.url!).origin}/*`;
@@ -781,7 +808,7 @@ async function suspendOne(
     expected?: { wrapper: string; windowId: number; groupId: number };
   } = {},
 ) {
-  const { r, tab } = await currentRecord(id);
+  const { r, tab } = force ? await forceRecord(id) : await currentRecord(id);
   const config = await settings();
   if (suspendedInfo(tab.url, origin)?.owned) return { skipped: 'Already suspended' };
   if (r.locked) throw new Error(`Protected: ${r.title}`);
@@ -795,9 +822,13 @@ async function suspendOne(
       r.content = content;
       r.scroll = content.scroll;
       r.title = content.title || r.title;
-      if ((config.protectForms && content.dirty) || (config.protectAudio && content.playing)) {
+      if (config.protectForms && content.dirty) {
         await db.put('records', r);
-        return { skipped: 'Unsaved input or playing media' };
+        return { skipped: 'Unsaved input on this page' };
+      }
+      if (config.protectAudio && content.playing) {
+        await db.put('records', r);
+        return { skipped: 'Playing media on this page' };
       }
     } catch (e) {
       if (automatic) return { skipped: 'Page protection could not be checked' };
@@ -976,14 +1007,17 @@ export async function applyPlan(raw: Plan, onPrepared?: (operation: Operation) =
     try {
       for (const id of action.recordIds) {
         const expected = raw.expected?.[id];
-        const current = await currentRecord(id);
-        if (
-          expected &&
+        const forced = action.type === 'suspend' && action.force === true;
+        const current = forced ? await forceRecord(id) : await currentRecord(id);
+        if (!expected) continue;
+        const moved =
+          (expected.windowId !== undefined && expected.windowId !== current.tab.windowId) ||
+          (expected.groupId !== undefined && expected.groupId !== current.tab.groupId);
+        const stale =
+          !forced &&
           (expected.url !== current.r.url ||
-            expected.navigationVersion !== current.r.navigationVersion ||
-            (expected.windowId !== undefined && expected.windowId !== current.tab.windowId) ||
-            (expected.groupId !== undefined && expected.groupId !== current.tab.groupId))
-        )
+            expected.navigationVersion !== current.r.navigationVersion);
+        if (moved || stale)
           throw new Error('Tab changed after the snapshot; this action was skipped.');
       }
       operation.results.push({ action, outcomes: await executeAction(action), ok: true });
@@ -2088,6 +2122,41 @@ export async function saveCategory(input: {
   await db.put('projects', parent);
   return value;
 }
+export async function createProjectTab(raw: { projectId: string; categoryId: string | null }) {
+  const input = z
+    .object({ projectId: z.string().min(1), categoryId: z.string().nullable() })
+    .parse(raw);
+  if (!(await db.get('projects', input.projectId))) throw new Error('Project not found.');
+  if (input.categoryId) {
+    const category = await db.get('categories', input.categoryId);
+    if (!category || category.projectId !== input.projectId)
+      throw new Error('Choose a category in this project.');
+  }
+  const window = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
+  if (window.id === undefined || window.incognito)
+    throw new Error('Choose a regular browser window first.');
+  await snapshot('Before creating a tab');
+  const tab = await chrome.tabs.create({
+    windowId: window.id,
+    url: 'chrome://newtab/',
+    active: true,
+  });
+  if (tab.id === undefined) throw new Error('Browser did not return a tab handle.');
+  const id = uuid();
+  const bind = await bindings();
+  bind.pendingTabs = {
+    ...bind.pendingTabs,
+    [tab.id]: {
+      recordId: id,
+      parentRecordId: null,
+      projectId: input.projectId,
+      categoryId: input.categoryId,
+    },
+  };
+  await saveBindings(bind);
+  await reconcile();
+}
+
 export async function assignMembership(
   input: {
     recordIds: string[];

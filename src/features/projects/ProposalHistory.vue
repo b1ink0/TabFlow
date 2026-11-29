@@ -5,7 +5,7 @@ import UiButton from '../../ui/UiButton.vue';
 import { rpc } from '../../shared/rpc';
 import { tagHash } from '../../shared/organization/tag-analysis';
 import type { CollectionProposal, ProposalRevisionSummary } from '../../shared/types';
-const props = defineProps<{ proposal: CollectionProposal; disabled?: boolean }>();
+const props = defineProps<{ proposal?: CollectionProposal; disabled?: boolean }>();
 const emit = defineEmits<{ restored: [] }>();
 const open = ref(false),
   busy = ref(false),
@@ -13,7 +13,7 @@ const open = ref(false),
   error = ref('');
 const rows = ref<ProposalRevisionSummary[]>([]);
 async function load() {
-  if (!open.value) return;
+  if (!open.value || !props.proposal) return;
   try {
     rows.value = await rpc('listProposalRevisions', {
       proposalId: props.proposal.id,
@@ -24,14 +24,15 @@ async function load() {
     error.value = e instanceof Error ? e.message : String(e);
   }
 }
-watch([open, offset, () => props.proposal.updatedAt, () => props.proposal.id], load);
+watch([open, offset, () => props.proposal?.updatedAt, () => props.proposal?.id], load);
 watch(
-  () => props.proposal.id,
+  () => props.proposal?.id,
   () => {
     offset.value = 0;
   },
 );
 async function restore(row: ProposalRevisionSummary, direction: 'undo' | 'redo') {
+  if (!props.proposal) return;
   busy.value = true;
   try {
     await rpc('restoreProposalRevision', {

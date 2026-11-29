@@ -215,6 +215,25 @@ async function assign(projectId: string) {
     await store.refresh();
   });
 }
+async function assignDialog() {
+  const values = await dialog.ask(
+    'Assign project',
+    [
+      {
+        name: 'projectId',
+        label: 'Project',
+        value: project.value?.id || '__no_project__',
+        options: [
+          { label: 'No project', value: '__no_project__' },
+          ...(store.app?.projects || []).map((item) => ({ label: item.name, value: item.id })),
+        ],
+      },
+    ],
+    'Project membership is metadata; browser placement is unchanged.',
+    'Assign',
+  );
+  if (values) await store.run(() => assign(values.projectId!));
+}
 async function moveNativeGroup(groupId: number) {
   const members = store.records.filter((record) => record.live && record.groupId === groupId);
   const destinations = (store.app?.windows || []).filter((item) => item.id !== props.window.id);
@@ -259,15 +278,22 @@ const windowActions = computed(() => [
     onSelect: () => store.select(rows.value.map((record) => record.id)),
   },
   {
-    label: 'Assign project',
-    children: [
-      { label: 'No project', onSelect: () => assign('__no_project__') },
-      ...(store.app?.projects || []).map((item) => ({
-        label: item.name,
-        onSelect: () => assign(item.id),
-      })),
-    ],
+    label: 'Assign project…',
+    onSelect: assignDialog,
   },
+  ...(sections.value.some((section) => section.id !== -1)
+    ? [
+        {
+          label: 'Move group to window…',
+          children: sections.value
+            .filter((section) => section.id !== -1)
+            .map((section) => ({
+              label: section.label,
+              onSelect: () => moveNativeGroup(section.id),
+            })),
+        },
+      ]
+    : []),
 ]);
 </script>
 <template>
@@ -338,24 +364,6 @@ const windowActions = computed(() => [
           @update:open="toggleSection(section.id, $event)"
         >
           <template #actions>
-            <UDropdownMenu
-              v-if="section.id !== -1"
-              :content="{ onCloseAutoFocus: dialog.protectFocus }"
-              :items="[
-                {
-                  label: 'Move whole group to window…',
-                  onSelect: () => moveNativeGroup(section.id),
-                },
-              ]"
-            >
-              <UiButton
-                size="small"
-                variant="ghost"
-                :aria-label="`Actions for group ${section.label}`"
-                :title="`Actions for group ${section.label}`"
-                ><Ellipsis class="size-3.5"
-              /></UiButton>
-            </UDropdownMenu>
             <UiCheckbox
               :label="'Select ' + section.label"
               :model-value="

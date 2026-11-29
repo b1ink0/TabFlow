@@ -13,13 +13,14 @@ const store = useDialog();
     :title="store.current?.title"
     :description="store.current?.description"
     :ui="{
-      content: 'w-[min(440px,calc(100vw-32px))] divide-y-0 rounded-xl bg-overlay ring-line-strong',
+      content:
+        'z-40 w-[min(440px,calc(100vw-32px))] divide-y-0 rounded-xl bg-overlay ring-line-strong',
       header: 'p-4 pb-2 border-0',
       body: 'px-4 py-2 border-0',
       footer: 'justify-end gap-2 px-4 pt-3 pb-4 border-0',
       title: 'text-base font-semibold',
       description: 'text-[13px] leading-5 text-muted',
-      overlay: 'bg-black/65',
+      overlay: 'bg-black/65 z-40',
     }"
     @update:open="
       (open) => {
@@ -44,14 +45,14 @@ const store = useDialog();
             @update:model-value="store.current.values[field.name] = JSON.stringify($event)"
           />
           <UiSelect
-            v-else-if="field.options"
+            v-else-if="field.options || field.optionsFor"
             :model-value="store.current.values[field.name] || ''"
-            :options="field.options"
+            :options="field.optionsFor?.(store.current.values) || field.options || []"
             :aria-label="field.label"
             :creatable="Boolean(field.create)"
             :disabled="store.creating"
             @create="store.createOption(field, $event)"
-            @update:model-value="store.current.values[field.name] = $event"
+            @update:model-value="store.updateField(field, $event)"
           />
           <UiColorPicker
             v-else-if="field.color"

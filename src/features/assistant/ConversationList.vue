@@ -13,6 +13,7 @@ import UiDisclosure from '../../ui/UiDisclosure.vue';
 import UiScrollArea from '../../ui/UiScrollArea.vue';
 import UiLoadMore from '../../ui/UiLoadMore.vue';
 import { cn } from '../../shared/utils/cn';
+import { useDialog } from '../../stores/dialog';
 import type { AssistantThread } from '../../shared/assistant/assistant';
 
 const props = defineProps<{
@@ -35,6 +36,23 @@ const emit = defineEmits<{
 }>();
 const query = ref('');
 watch(query, (value) => emit('search', value));
+const dialog = useDialog();
+async function moveDialog(thread: AssistantThread) {
+  const values = await dialog.ask('Move chat to project', [
+    {
+      name: 'projectId',
+      label: 'Project',
+      value: thread.projectId || '',
+      options: [
+        { label: 'Unassigned', value: '' },
+        ...props.projects.map((project) => ({ label: project.name, value: project.id })),
+      ],
+    },
+  ]);
+  if (!values) return;
+  const projectId = values.projectId || null;
+  if (projectId !== thread.projectId) emit('move', thread.id, projectId);
+}
 const expanded = ref(new Set<string>(['workspace']));
 watch(
   () => props.threads.find((thread) => thread.id === props.activeId)?.projectId,
@@ -73,16 +91,7 @@ function setExpanded(id: string, open: boolean) {
 function menuItems(thread: AssistantThread) {
   return [
     { label: 'Rename chat', onSelect: () => emit('rename', thread.id) },
-    {
-      label: 'Move to Unassigned',
-      disabled: !thread.projectId,
-      onSelect: () => emit('move', thread.id, null),
-    },
-    ...props.projects.map((project) => ({
-      label: `Move to ${project.name}`,
-      disabled: thread.projectId === project.id,
-      onSelect: () => emit('move', thread.id, project.id),
-    })),
+    { label: 'Move to project…', onSelect: () => moveDialog(thread) },
     { label: 'Delete chat', onSelect: () => emit('remove', thread.id) },
   ];
 }

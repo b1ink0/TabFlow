@@ -19,13 +19,14 @@ import { useDialog } from '../../stores/dialog';
 import { useWorkspace } from '../../stores/workspace';
 import AssistantChangeHistory from '../assistant/AssistantChangeHistory.vue';
 import { rpc } from '../../shared/rpc';
-import type { Operation } from '../../shared/types';
+import type { Operation, CollectionProposal } from '../../shared/types';
 const store = useWorkspace();
 const dialog = useDialog();
 const pageSize = 25;
 const changePage = ref(0),
   snapshotPage = ref(0);
 const expandedResults = ref(new Set<string>());
+const copyProposals = ref(new Map<string, CollectionProposal>());
 const operationDetails = ref(new Map<string, Operation>());
 const changes = computed(() =>
   (store.app?.operations || []).slice(
@@ -34,10 +35,9 @@ const changes = computed(() =>
   ),
 );
 const snapshots = computed(() =>
-  (store.app?.snapshots || []).slice(
-    snapshotPage.value * pageSize,
-    (snapshotPage.value + 1) * pageSize,
-  ),
+  [...(store.app?.snapshots || [])]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(snapshotPage.value * pageSize, (snapshotPage.value + 1) * pageSize),
 );
 const currentPage = computed(() =>
   activeTab.value === 'changes' ? changePage.value : snapshotPage.value,
@@ -80,6 +80,15 @@ async function toggleResults(id: string, expanded: boolean) {
       const operation = await rpc('operationDetails', { id });
       if (!operation) throw new Error('This operation is no longer available.');
       operationDetails.value.set(id, operation);
+      if (operation.kind === 'collection-copy' && operation.collectionProposalId) {
+        const proposalId = operation.collectionProposalId;
+        if (!copyProposals.value.has(proposalId)) {
+          const proposal = await rpc('getCollectionProposal', { id: proposalId });
+          const next = new Map(copyProposals.value);
+          if (proposal) next.set(proposalId, proposal);
+          copyProposals.value = next;
+        }
+      }
     });
   }
 }
@@ -90,7 +99,7 @@ async function restore(id: string, copy = false) {
       [],
       copy
         ? 'Tabs reopen in new windows as lightweight placeholders.'
-        : 'Existing matching tabs are rearranged. Later tabs are preserved.',
+        : 'Matching tabs are rearranged. Other tabs stay where they are.',
       'Restore',
     ))
   )
@@ -211,9 +220,7 @@ async function importFile(event: Event) {
         <div class="flex min-w-0 flex-1 flex-col gap-2">
           <h3 class="text-xs font-medium whitespace-pre-wrap">{{ op.summary }}</h3>
           <span v-if="op.provenance?.author === 'ai'" class="text-xs text-muted"
-            >AI proposal applied by you{{
-              op.provenance.model ? ` · ${op.provenance.model}` : ''
-            }}</span
+            >You applied an AI draft</span
           >
           <p class="text-xs text-muted">
             {{ new Date(op.createdAt).toLocaleString() }} · {{ op.status }} ·
@@ -234,9 +241,9 @@ async function importFile(event: Event) {
               <template v-if="op.kind === 'collection-copy'">
                 <p>Original windows and groups retained.</p>
                 <p
-                  v-for="entry in store.app?.collectionProposals.find(
-                    (proposal) => proposal.id === op.collectionProposalId,
-                  )?.copyState?.entries"
+                  v-for="entry in op.collectionProposalId
+                    ? copyProposals.get(op.collectionProposalId)?.copyState?.entries
+                    : undefined"
                   :key="entry.recordId"
                 >
                   {{ store.records.find((record) => record.id === entry.sourceRecordId)?.title }}:

@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { defineTool } from './definition';
-import type { AppState } from '../../shared/types';
 import type { AssistantCommand } from '../../shared/assistant/assistant';
 import {
   workspaceEditSchema,
@@ -15,7 +14,7 @@ import { tabAncestors } from '../../shared/tabs/tab-tree';
 import { context } from '../context/context';
 
 export function workspaceReviewTools(
-  app: AppState,
+  app: import('../../shared/types').ProposalReviewAppState,
   prepare: (command: AssistantCommand) => void,
   history?: (
     offset: number,
@@ -304,8 +303,8 @@ export function workspaceReviewTools(
         id: z.string(),
         offset: z.number().int().min(0).max(100000),
       }),
-      function: ({ kind, id, offset }) => {
-        const ids = resolveAttachments(app, [{ kind, id, label: id }]);
+      function: async ({ kind, id, offset }) => {
+        const ids = await resolveAttachments(app, [{ kind, id, label: id }]);
         return JSON.stringify({
           total: ids.length,
           tabs: ids.slice(offset, offset + 30).map((id) => {
@@ -544,16 +543,16 @@ export function workspaceReviewTools(
                     const proposal = app.collectionProposals.find(
                       (entry) => entry.id === operation.collectionProposalId,
                     );
-                    return {
-                      windows: proposal?.copyState?.windows,
-                      created: proposal?.copyState?.entries.filter((entry) => entry.created).length,
-                      total: proposal?.copyState?.entries.length,
-                      errors: proposal?.copyState?.entries
-                        .filter((entry) => entry.error)
-                        .slice(0, 5)
-                        .map((entry) => entry.error),
-                      originalsRetained: true,
-                    };
+                    const copy = proposal?.copyState;
+                    return copy && 'created' in copy
+                      ? {
+                          windows: copy.windows,
+                          created: copy.created,
+                          total: copy.total,
+                          errors: copy.errors.slice(0, 5),
+                          originalsRetained: true,
+                        }
+                      : undefined;
                   })()
                 : undefined,
             actionCount: operation.actionCount,

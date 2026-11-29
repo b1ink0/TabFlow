@@ -1,7 +1,7 @@
-import type { AppState, TabRecord } from '../../shared/types';
+import type { AppState, ProposalReviewAppState, TabRecord } from '../../shared/types';
 
 /** Bounded model evidence; original records and cached text remain available to paged read tools. */
-export function context(app: AppState, records: TabRecord[], includeContent = true) {
+export function context(app: ProposalReviewAppState, records: TabRecord[], includeContent = true) {
   const textLimit = app.settings.textLimit;
   const windowIds = new Set(records.map((record) => record.windowId));
   const memberships = new Map(app.memberships.map((item) => [item.recordId, item.projectId]));
@@ -71,7 +71,7 @@ export function context(app: AppState, records: TabRecord[], includeContent = tr
 
 /** Character bound supplements the owner's occurrence batch size; it is not an exact token count. */
 export function evidenceBatches(
-  app: AppState,
+  app: ProposalReviewAppState,
   records: TabRecord[],
   maxCount: number,
   maxCharacters = app.settings.aiEvidenceCharacters,
@@ -106,7 +106,10 @@ export function decisionRequestBudget(contextTokens: number) {
   return budget;
 }
 
-export function modelRequestBudget(app: AppState, role: 'generative' | 'small' | 'decision') {
+export function modelRequestBudget(
+  app: Pick<AppState, 'settings'>,
+  role: 'generative' | 'small' | 'decision',
+) {
   const contextTokens =
     role === 'generative'
       ? app.settings.aiContextTokens

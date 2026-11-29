@@ -19,6 +19,7 @@ import type {
   CollectionAnalysis,
   CollectionProposal,
   Plan,
+  ProposalReviewAppState,
 } from '../../shared/types';
 import type { GenerationOptions, WorkItemDraft } from '../workflows/contracts';
 export type ConversationHistory = Array<{
@@ -106,7 +107,7 @@ export type ConversationResult = {
 export interface AgentRuntime {
   readonly id: string;
   answer(
-    app: AppState,
+    app: ProposalReviewAppState,
     question: string,
     conversation?: ConversationHistory,
     signal?: AbortSignal,

@@ -13,6 +13,9 @@ export function useTabSearch(
   let generation = 0,
     controller: AbortController | undefined;
   let completedQuery = '';
+  // A cheap dependency signature: re-run search when searched fields change.
+  // Cached page text participates by capture timestamp, so large text is never
+  // serialized on the main thread.
   const searchableState = computed(() => {
     if (!query.value.trim()) return '';
     const app = context();
@@ -28,9 +31,7 @@ export function useTabSearch(
           record.tags,
           record.projectId,
           record.groupId,
-          record.content?.description,
-          record.content?.headings,
-          record.content?.text,
+          record.content?.capturedAt,
         ])
         .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
       app?.memberships.map((item) => [item.recordId, item.projectId, item.categoryId]),

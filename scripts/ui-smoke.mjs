@@ -9,7 +9,7 @@ const chromiumPath = process.env.TABFLOW_CHROMIUM_PATH || process.env.TABLOOM_CH
 const chromiumChannel =
   process.env.TABFLOW_CHROMIUM_CHANNEL || process.env.TABLOOM_CHROMIUM_CHANNEL;
 
-const root = path.resolve('.output/chrome-mv3');
+const root = path.resolve('.output/build/chrome-mv3');
 const { version: applicationVersion } = JSON.parse(
   await readFile(new URL('../package.json', import.meta.url), 'utf8'),
 );
@@ -1467,6 +1467,104 @@ try {
       { state, base, version: applicationVersion },
     );
     let delayedViewChunks = 0;
+    if (process.env.TABFLOW_UI_FOCUS === 'category-guides') {
+      await page.setViewportSize({ width: 420, height: 900 });
+      await page.goto(`${base}/sidepanel.html`);
+      await page.getByRole('button', { name: 'Projects', exact: true }).waitFor();
+      await page.evaluate(() => window.__orderingFixture());
+      await activateWorkspaceAction(page, 'Refresh workspace');
+      await page.getByRole('button', { name: 'Projects', exact: true }).click();
+      const project = page.getByRole('button', { name: /^Harbor Library\b/ });
+      if ((await project.getAttribute('aria-expanded')) !== 'true') await project.click();
+      const family = page.locator('div[data-project-order-id="library"]');
+      await family.locator('[data-category-order-id="order-2"]').waitFor();
+      await family.locator('header').first().click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'New tab in project', exact: true }).waitFor();
+      await page.getByRole('menuitem', { name: 'Add category', exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await family.locator('[data-category-order-id="order-0"] header').click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'New tab in category', exact: true }).waitFor();
+      await page.getByRole('menuitem', { name: 'Edit category', exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await family.locator('header').first().click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'Add category', exact: true }).click();
+      const addCategory = page.getByRole('dialog', { name: 'Add category', exact: true });
+      await addCategory.getByLabel('Color', { exact: true }).waitFor();
+      assert.equal(
+        await addCategory
+          .getByLabel('Color', { exact: true })
+          .locator('[data-slot="leading"]')
+          .count(),
+        1,
+      );
+      await addCategory.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await page.locator('[data-slot="overlay"]').waitFor({ state: 'hidden' });
+      await page.getByRole('button', { name: 'Filters', exact: true }).click();
+      await page.getByRole('checkbox', { name: 'Hide empty categories', exact: true }).check();
+      await page.getByRole('button', { name: 'Done', exact: true }).click();
+      await family.getByText('No category', { exact: true }).waitFor({ state: 'hidden' });
+      await page.getByRole('button', { name: 'Filters', exact: true }).click();
+      await page.getByRole('checkbox', { name: 'Hide empty categories', exact: true }).uncheck();
+      await page.getByRole('button', { name: 'Done', exact: true }).click();
+      await family.getByText('No category', { exact: true }).waitFor();
+      const tab = family.locator('[data-workspace-record-id]').first();
+      const assignedId = await tab.getAttribute('data-workspace-record-id');
+      await tab.click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'Organize', exact: true }).hover();
+      await page.getByRole('menuitem', { name: 'Assign project or category', exact: true }).click();
+      const assignment = page.getByRole('dialog', { name: 'Assign project and category' });
+      await assignment.getByLabel('Project', { exact: true }).waitFor();
+      await assignment.getByLabel('Category', { exact: true }).waitFor();
+      await assignment.getByLabel('Add tags', { exact: true }).waitFor();
+      for (const name of ['Project', 'Category', 'Branch children']) {
+        const select = assignment.getByLabel(name, { exact: true });
+        assert.equal(await select.locator('[data-slot="leading"]').count(), 0);
+      }
+      for (const theme of ['dark', 'light']) {
+        await page.evaluate((value) => {
+          document.documentElement.classList.toggle('light', value === 'light');
+          document.documentElement.classList.toggle('dark', value === 'dark');
+        }, theme);
+        await page.screenshot({
+          path: `artifacts/ui-assignment-${theme}.png`,
+          animations: 'disabled',
+        });
+      }
+      await assignment.getByLabel('Project', { exact: true }).click();
+      await page.getByRole('option', { name: 'Canyon Garden', exact: true }).click();
+      await assignment.getByLabel('Category', { exact: true }).click();
+      await page.getByRole('option', { name: 'No category', exact: true }).waitFor();
+      assert.equal(await page.getByRole('option', { name: 'References', exact: true }).count(), 0);
+      await page.keyboard.press('Escape');
+      const tags = assignment.getByLabel('Add tags', { exact: true });
+      await tags.fill('reviewed');
+      await tags.press('Enter');
+      await assignment.getByRole('button', { name: 'Assign', exact: true }).click();
+      await page.waitForFunction((id) => {
+        const state = window.__maintenanceState();
+        return (
+          state.memberships.some(
+            (item) => item.recordId === id && item.projectId === 'garden' && !item.categoryId,
+          ) && state.records.find((item) => item.id === id)?.tags.includes('reviewed')
+        );
+      }, assignedId);
+      for (const theme of ['dark', 'light']) {
+        await page.evaluate((value) => {
+          document.documentElement.classList.toggle('light', value === 'light');
+          document.documentElement.classList.toggle('dark', value === 'dark');
+        }, theme);
+        await page.mouse.move(0, 0);
+        await family.screenshot({
+          path: `artifacts/ui-category-guides-${theme}.png`,
+          animations: 'disabled',
+        });
+      }
+      await page.goto(`${base}/dashboard.html#tabs`);
+      await page.getByRole('button', { name: 'Sort tabs', exact: true }).click();
+      await page.getByRole('option', { name: 'Browser order', exact: true }).waitFor();
+      await page.close();
+      continue;
+    }
     if (process.env.TABFLOW_UI_FOCUS === 'sidebar-scroll') {
       await page.setViewportSize({ width: 420, height: 900 });
       await page.goto(`${base}/sidepanel.html`);
@@ -2062,13 +2160,20 @@ try {
             ),
         );
       };
-      const capture = async (name) => {
+      const capture = async (name, keepHover = false) => {
         await page.evaluate(async () => {
           await document.fonts.ready;
           await Promise.all([...document.images].map((image) => image.decode().catch(() => {})));
         });
-        await page.mouse.move(0, 0);
-        await page.screenshot({ path: `artifacts/docs-${name}.png`, animations: 'disabled' });
+        if (!keepHover) await page.mouse.move(0, 0);
+        for (const value of ['dark', 'light']) {
+          await theme(value);
+          await page.screenshot({
+            path: `artifacts/docs-${name}${value === 'light' ? '-light' : ''}.png`,
+            animations: 'disabled',
+          });
+        }
+        await theme('dark');
       };
       const assertTreeJoins = async () => {
         await page
@@ -2079,7 +2184,9 @@ try {
                 window.__connectorFailure = reason;
                 return false;
               };
-              for (const svg of document.querySelectorAll('[data-tab-parent-connectors]')) {
+              for (const svg of document.querySelectorAll(
+                '[data-tab-parent-connectors]:not([data-category-guides])',
+              )) {
                 if (!svg.getBoundingClientRect().width || !svg.getBoundingClientRect().height)
                   continue;
                 const rows = [...svg.parentElement.querySelectorAll('[data-tab-tree-id]')];
@@ -2258,7 +2365,7 @@ try {
         .hover();
       await page.locator('[data-tab-hover-card]').waitFor();
       await assertTreeJoins();
-      await page.screenshot({ path: 'artifacts/docs-tags.png', animations: 'disabled' });
+      await capture('tags', true);
       await page.mouse.move(0, 0);
       for (const value of ['light', 'dark']) {
         await theme(value);
@@ -2706,6 +2813,21 @@ try {
         .getByRole('button', { name: 'Projects', exact: true })
         .click();
       await page.getByRole('tab', { name: 'Categories', exact: true }).click();
+      await page.locator('[data-category-id="order-0"]').click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'New tab in category', exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('button[data-project-order-id="library"]').click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'New tab in project', exact: true }).waitFor();
+      await page.getByRole('menuitem', { name: 'Add category', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Add category', exact: true }).waitFor();
+      await page
+        .getByRole('dialog', { name: 'Add category', exact: true })
+        .getByRole('button', { name: 'Cancel' })
+        .click();
+      await page
+        .getByRole('dialog', { name: 'Add category', exact: true })
+        .waitFor({ state: 'hidden' });
+      await page.locator('[data-slot="overlay"]').waitFor({ state: 'hidden' });
       const dragNow = async (source, target, after = false, horizontal = false) => {
         const categoryDrag = await source.evaluate((el) =>
           Boolean(el.closest('[data-category-order-id]')),
@@ -2833,6 +2955,9 @@ try {
       await page
         .getByRole('menuitemcheckbox', { name: 'Horizontal project tabs', exact: true })
         .click();
+      await page.keyboard.press('Escape');
+      await page.getByRole('tab', { name: /^Canyon Garden/ }).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'New tab in project', exact: true }).waitFor();
       await page.keyboard.press('Escape');
       await dragNow(
         page.getByRole('tab', { name: /^Canyon Garden/ }),

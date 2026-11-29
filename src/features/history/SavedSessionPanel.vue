@@ -12,7 +12,7 @@ import { useWorkspace } from '../../stores/workspace';
 import { useDialog } from '../../stores/dialog';
 import { rpc } from '../../shared/rpc';
 const props = defineProps<{ recoveryOnly?: boolean; compact?: boolean; footer?: boolean }>();
-const emit = defineEmits<{ createProject: [] }>();
+const emit = defineEmits<{ createProject: []; restore: [] }>();
 const store = useWorkspace(),
   dialog = useDialog();
 const saved = computed(() => store.app?.session);
@@ -203,6 +203,16 @@ function finish() {
           }}</UiButton
         >
         <template v-if="!props.recoveryOnly">
+          <UiButton
+            v-if="footer"
+            square
+            size="small"
+            variant="ghost"
+            aria-label="Restore a snapshot"
+            title="Restore a snapshot"
+            @click="emit('restore')"
+            ><RotateCcw class="size-4"
+          /></UiButton>
           <UiButton
             :disabled="store.loading || busy || !!update"
             size="small"

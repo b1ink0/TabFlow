@@ -658,6 +658,12 @@ async function performAsk(
   commandProposal.value = null;
   collectionProposalId.value = '';
   controller = new AbortController();
+  const attachedRecordIds =
+    attachments.value.length && store.app
+      ? await resolveAttachments(store.app, attachments.value, (id) =>
+          rpc('getCollectionProposal', { id }),
+        )
+      : undefined;
   const request: AssistantRequest =
     activeAction && (resumeAction || retryState?.request.task !== 'work')
       ? {
@@ -686,21 +692,17 @@ async function performAsk(
             classificationMode: classificationMode.value === 'chat' ? 'chat' : 'configured',
             task: task.value as AssistantRequest['task'],
             recordIds:
-              attachments.value.length && store.app
-                ? resolveAttachments(store.app, attachments.value)
-                : (scope.value === 'all'
-                    ? store.records
-                    : scope.value === 'selected'
-                      ? store.records.filter((record) => store.selected.has(record.id))
-                      : store.visible
-                  )
-                    .filter((record) => record.live)
-                    .map((record) => record.id),
+              attachedRecordIds ??
+              (scope.value === 'all'
+                ? store.records
+                : scope.value === 'selected'
+                  ? store.records.filter((record) => store.selected.has(record.id))
+                  : store.visible
+              )
+                .filter((record) => record.live)
+                .map((record) => record.id),
             projectId: chat.current?.projectId || null,
-            selectedRecordIds:
-              attachments.value.length && store.app
-                ? resolveAttachments(store.app, attachments.value)
-                : [...store.selected],
+            selectedRecordIds: attachedRecordIds ?? [...store.selected],
             allowCrossWindowMove: allowMoves.value,
             allowSleepWake: allowSleepWake.value,
           };
@@ -966,9 +968,8 @@ async function performAsk(
               await chat.updateMessage(liveMessage!.id, { ...state, activity: recent });
             },
             onCollectionDraft: async (draft, id, expectedFingerprint) => {
-              const previousScope = store.app?.collectionProposals.find(
-                (item) => item.id === id,
-              )?.scopeRecordIds;
+              const previous = id ? await rpc('getCollectionProposal', { id }) : null;
+              const previousScope = previous?.scopeRecordIds;
               const expanding =
                 id && JSON.stringify(draft.scopeRecordIds) !== JSON.stringify(previousScope);
               const proposal = id
@@ -2258,8 +2259,8 @@ defineExpose({
           <section v-if="store.pendingPlan" class="flex flex-col gap-3 border-t border-line pt-4">
             <h3 class="text-sm font-medium">Review AI tab actions</h3>
             <p class="text-xs leading-5 text-muted">
-              {{ store.pendingPlan.actions.length }} actions proposed. Apply rechecks each
-              occurrence; browser changes are snapshotted and journaled.
+              {{ store.pendingPlan.actions.length }} actions proposed. Apply checks each tab again
+              before anything changes.
             </p>
             <div
               v-for="(action, index) in store.pendingPlan.actions"

@@ -215,6 +215,11 @@ export function documentationState(state) {
     {
       id: 'docs-organization',
       name: 'Atlas launch workspace',
+      tabCount: 12,
+      assignedCount: 12,
+      unresolvedCount: 0,
+      projectCount: 1,
+      projectNames: ['Atlas redesign'],
       createdAt: now - 60000,
       status: 'pending',
       decisionContract: 'isolated-evidence-v2',

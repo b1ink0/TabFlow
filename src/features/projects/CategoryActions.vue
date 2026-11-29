@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, watch } from 'vue';
+import type { ContextMenuItem } from '@nuxt/ui/components/ContextMenu.vue';
 import UDropdownMenu from '@nuxt/ui/components/DropdownMenu.vue';
 import { PhDotsThree } from '@phosphor-icons/vue';
 import UiButton from '../../ui/UiButton.vue';
@@ -10,7 +11,11 @@ import { workspaceEditBaseline, type WorkspaceEdit } from '../../shared/workspac
 import type { Category } from '../../shared/types';
 import { categoryColor } from '../../shared/tabs/category-colors';
 const props = defineProps<{ category: Category }>();
-const emit = defineEmits<{ edit: []; changed: [id: string] }>();
+const emit = defineEmits<{
+  edit: [];
+  changed: [id: string];
+  'menu-items': [items: ContextMenuItem[]];
+}>();
 const store = useWorkspace(),
   dialog = useDialog();
 const categories = computed(() =>
@@ -18,6 +23,14 @@ const categories = computed(() =>
     .filter((item) => item.projectId === props.category.projectId)
     .sort((a, b) => a.order - b.order),
 );
+const records = computed(() => {
+  const ids = new Set(
+    (store.app?.memberships || [])
+      .filter((item) => item.categoryId === props.category.id)
+      .map((item) => item.recordId),
+  );
+  return store.records.filter((record) => ids.has(record.id));
+});
 async function save(edit: WorkspaceEdit, summary: string) {
   await store.run(async () => {
     if (!store.app) return;
@@ -101,6 +114,22 @@ function move(direction: -1 | 1) {
   );
 }
 const items = computed(() => [
+  {
+    label: 'New tab in category',
+    onSelect: () =>
+      store.run(async () => {
+        await rpc('createProjectTab', {
+          projectId: props.category.projectId,
+          categoryId: props.category.id,
+        });
+        await store.refresh();
+      }),
+  },
+  {
+    label: 'Ask about this category',
+    disabled: !records.value.length,
+    onSelect: () => store.askAssistant(records.value.map((record) => record.id)),
+  },
   { label: 'Edit category', onSelect: () => emit('edit') },
   { label: 'Rename category', onSelect: rename },
   {
@@ -120,6 +149,7 @@ const items = computed(() => [
   },
   { label: 'Delete category', onSelect: remove },
 ]);
+watch(items, (value) => emit('menu-items', value), { immediate: true });
 </script>
 <template>
   <UDropdownMenu :items="items" :content="{ onCloseAutoFocus: dialog.protectFocus }"

@@ -5,6 +5,7 @@ import { useStorage } from '@vueuse/core';
 import { PhDotsThree as Ellipsis, PhSparkle as Sparkles } from '@phosphor-icons/vue';
 import UTabs from '@nuxt/ui/components/Tabs.vue';
 import UDropdownMenu from '@nuxt/ui/components/DropdownMenu.vue';
+import type { ContextMenuItem } from '@nuxt/ui/components/ContextMenu.vue';
 import UiLoadMore from '../../ui/UiLoadMore.vue';
 import UiScrollArea from '../../ui/UiScrollArea.vue';
 import UiReorderList from '../../ui/UiReorderList.vue';
@@ -12,16 +13,18 @@ import UiBranchGuides from '../../ui/UiBranchGuides.vue';
 import UiButton from '../../ui/UiButton.vue';
 import CategoryActions from '../projects/CategoryActions.vue';
 import ProjectActions from '../projects/ProjectActions.vue';
+import ProjectContextMenu from '../projects/ProjectContextMenu.vue';
 import ExternalClassificationDialog from '../projects/ExternalClassificationDialog.vue';
 import UiSearchInput from '../../ui/UiSearchInput.vue';
 import UiToggle from '../../ui/UiToggle.vue';
 import UiDisclosure from '../../ui/UiDisclosure.vue';
 import WorkspaceTabRow from './WorkspaceTabRow.vue';
+import { useAssignmentDialog } from './use-assignment-dialog';
 import { useTabTreeDrag } from './useTabTreeDrag';
 import { useTabListMotion } from './useTabListMotion';
 import { useReorderGesture, droppedOrder, type ReorderEvent } from '../workspace/useReorderGesture';
 import { orderTabTreeDrop } from '../../shared/tabs/tab-tree-drop';
-import { tabAncestors } from '../../shared/tabs/tab-tree';
+import { tabAncestors, tabDescendants } from '../../shared/tabs/tab-tree';
 import TabFilterControls from './TabFilterControls.vue';
 import { useWorkspace } from '../../stores/workspace';
 import { useDialog } from '../../stores/dialog';
@@ -41,6 +44,9 @@ const store = useWorkspace();
 const listMotion = useTabListMotion();
 const reorderGesture = useReorderGesture();
 const dialog = useDialog();
+const assignment = useAssignmentDialog();
+const projectMenus = ref<Record<string, ContextMenuItem[]>>({});
+const categoryMenus = ref<Record<string, ContextMenuItem[]>>({});
 const externalDialog = ref<InstanceType<typeof ExternalClassificationDialog>>();
 const selectedExternalDialog = ref<InstanceType<typeof ExternalClassificationDialog>>();
 const currentWindowId = ref<number>();
@@ -56,13 +62,13 @@ const search = computed({
 });
 const tag = computed(
   () =>
-    store.filters.tags.length ||
-    store.filters.untagged ||
-    store.filters.projectId.length ||
-    store.filters.categoryId.length ||
-    store.filters.windowId.length,
+    store.activeFilters.tags.length ||
+    store.activeFilters.untagged ||
+    store.activeFilters.projectId.length ||
+    store.activeFilters.categoryId.length ||
+    store.activeFilters.windowId.length,
 );
-const groupFilter = computed(() => store.filters.groupId.length);
+const groupFilter = computed(() => store.activeFilters.groupId.length);
 const filterContext = computed(() => ({
   ...store.app,
 }));
@@ -144,6 +150,21 @@ function semanticOrder(id: string, records: TabRecord[]) {
 function targets(record: TabRecord) {
   return selected.value.has(record.id) ? selection.value : [record];
 }
+// Drags always move the whole branch: children follow their parent's assignment.
+function subtreeTargets(moved: TabRecord[]) {
+  const ids = [
+    ...new Set([
+      ...moved.map((item) => item.id),
+      ...moved.flatMap((item) => tabDescendants(item.id, store.records)),
+    ]),
+  ];
+  return ids
+    .map((id) => store.records.find((item) => item.id === id))
+    .filter((item): item is TabRecord => {
+      if (!item) return false;
+      return moved.includes(item) || !item.locked;
+    });
+}
 function reorderSemantic(record: TabRecord, direction: -1 | 1) {
   if (record.locked || search.value || tag.value || groupFilter.value) {
     store.notify('Clear filters and remove protection before changing TabFlow order.');
@@ -191,7 +212,7 @@ async function dropped(event: DraggableEvent) {
   if (!record || !projectId) return;
   await store.run(async () => {
     if (event.from !== event.to) {
-      const moved = targets(record);
+      const moved = subtreeTargets(targets(record));
       await saveAssignment(moved, projectId, event.to.dataset.categoryId || null);
       const sectionId = event.to.dataset.sectionId;
       const destination = projectViews.value
@@ -287,15 +308,38 @@ watch(search, async (value) => {
 });
 let revealRevision = 0;
 async function revealCurrent(automatic = false, recordId?: string) {
-  if (automatic && (store.search || store.hasFilters || selecting.value || dialog.current)) return;
+  if (automatic && (selecting.value || dialog.current)) return;
   const revision = ++revealRevision;
   const record = store.records.find((item) =>
-    recordId ? item.id === recordId : item.active && item.windowId === currentWindowId.value,
+    recordId
+      ? item.id === recordId
+      : item.active &&
+        (store.lastActivation
+          ? item.tabId === store.lastActivation.tabId
+          : item.windowId === currentWindowId.value),
   );
   if (!record) {
-    store.notify('No active tab is available in this window.');
+    if (!automatic)
+      store.notify(
+        recordId ? 'This tab is no longer in the workspace.' : 'No active tab is available.',
+      );
     return;
   }
+  const member = memberMap.value.get(record.id);
+  const constrained = Boolean(
+    store.search || (member?.projectId ? store.hasProjectFilters : store.hasFilters),
+  );
+  // A reveal never wipes the user's search or filters when the target is already
+  // visible under them; automatic reveals stop instead of clearing anything.
+  const visibleNow = member?.projectId
+    ? projectMode.value &&
+      projectViews.value.some(
+        (view) =>
+          view.project.id === member?.projectId &&
+          view.sections.some((section) => section.records.some((row) => row.id === record.id)),
+      )
+    : rows.value.some((item) => item.id === record.id);
+  if (automatic && constrained && !visibleNow) return;
   const existing = navigator.value?.querySelector<HTMLElement>(
     `[data-workspace-record-id="${CSS.escape(record.id)}"]`,
   );
@@ -313,9 +357,12 @@ async function revealCurrent(automatic = false, recordId?: string) {
   const ancestors = new Set(tabAncestors(record.id, store.records));
   if (store.collapsedBranches.some((id) => ancestors.has(id)))
     store.collapsedBranches = store.collapsedBranches.filter((id) => !ancestors.has(id));
-  if (store.search) search.value = '';
-  if (store.hasFilters) store.clearFilters();
-  const member = memberMap.value.get(record.id);
+  if (constrained && !visibleNow) {
+    if (!automatic) store.notify('Search and filters were cleared to show this tab.');
+    if (store.search) search.value = '';
+    if (member?.projectId && store.hasProjectFilters) store.clearProjectFilters();
+    if (!member?.projectId && store.hasFilters) store.clearFilters();
+  }
   if (member?.projectId) {
     projectMode.value = true;
     if (!openProjects.value.includes(member.projectId))
@@ -376,8 +423,23 @@ async function revealCurrent(automatic = false, recordId?: string) {
 watch(
   () => store.revealRequest,
   (request) => {
-    if (request) void store.run(() => revealCurrent(false, request.id));
+    if (!request) return;
+    void store.run(async () => {
+      await revealCurrent(false, request.id);
+      store.clearReveal();
+    });
   },
+);
+watch(
+  [() => projectMode.value, () => activeProjectId.value],
+  () => {
+    store.activeFilterScope = projectMode.value ? 'projects' : 'tabs';
+    const project = projectMode.value
+      ? store.orderedProjects.find((item) => item.id === activeProjectId.value)
+      : undefined;
+    store.panelProject = project ? { id: project.id, name: project.name } : null;
+  },
+  { immediate: true },
 );
 async function nativeCommand(
   record: TabRecord,
@@ -494,8 +556,7 @@ const refreshActivation = (info: chrome.tabs.OnActivatedInfo) => {
       store.records.find(
         (record) => record.tabId === info.tabId && record.windowId === info.windowId,
       )?.id;
-    if (target && followActiveTab.value && info.windowId === currentWindowId.value)
-      await revealCurrent(true, target);
+    if (target && followActiveTab.value) await revealCurrent(true, target);
   });
 };
 onUnmounted(() => chrome.tabs?.onActivated?.removeListener(refreshActivation));
@@ -524,7 +585,7 @@ const projectViews = computed(() =>
         memberships.value,
         { kind: 'project', projectId: project.id },
         '',
-        store.filters,
+        store.projectFilters,
         filterContext.value,
       ).filter((record) => !store.searchMatches || store.searchMatches.has(record.id));
       const categories = (store.app?.categories || [])
@@ -563,7 +624,8 @@ const projectViews = computed(() =>
           .map((section) => ({ ...section, treeRows: store.treeRows(section.records) }))
           .filter(
             (section) =>
-              section.records.length || (!search.value && !tag.value && !groupFilter.value),
+              section.records.length ||
+              (!store.hideEmptyCategories && !search.value && !tag.value && !groupFilter.value),
           ),
       };
     })
@@ -635,7 +697,7 @@ const renderedProjects = computed(() =>
     : projectViews.value,
 );
 watch(
-  [scope, search, () => store.filters],
+  [scope, search, () => store.filters, () => store.projectFilters],
   () => {
     shown.value = 35;
     limits.value = {};
@@ -652,7 +714,11 @@ onMounted(async () => {
       scope.value = { kind: 'all' };
       projectMode.value = false;
     } else scope.value = { kind: 'window', windowId: window.id };
-    if (store.revealRequest) await revealCurrent(false, store.revealRequest.id);
+    if (store.revealRequest) {
+      const revealed = store.revealRequest.id;
+      await revealCurrent(false, revealed);
+      store.clearReveal();
+    }
   } catch (error) {
     store.notify(error instanceof Error ? error.message : String(error));
   }
@@ -680,68 +746,56 @@ function toggleCategory(id: string, open: boolean) {
     : [...new Set([...closedCategories.value, id])];
 }
 async function assign(record: TabRecord) {
-  const current = memberMap.value.get(record.id);
-  const choice = await dialog.ask(
-    'Assign tab to project',
-    [
-      {
-        name: 'projectId',
-        label: 'Project',
-        value: current?.projectId || projects.value[0]?.id || '',
-        create: async (name) => {
-          const project = await rpc('project', { name });
-          await store.refresh();
-          return { label: project.name, value: project.id };
-        },
-        options: [
-          { label: 'Inbox (leave unassigned)', value: '' },
-          ...projects.value.map((project) => ({ label: project.name, value: project.id })),
-        ],
-      },
-    ],
-    'Choose where this tab belongs in TabFlow.',
-    'Continue',
-  );
+  const choice = await assignment.ask(record, true);
   if (!choice) return;
-  if (!choice.projectId) {
-    await moveToInbox(record);
-    return;
-  }
-  const categories = (store.app?.categories || []).filter(
-    (category) => category.projectId === choice.projectId,
-  );
-  const next = await dialog.ask(
-    'Choose a category',
-    [
-      {
-        name: 'categoryId',
-        label: 'Category',
-        create: async (name) => {
-          const category = await rpc('category', { projectId: choice.projectId!, name });
-          await store.refresh();
-          return { label: category.name, value: category.id };
-        },
-        value: current?.projectId === choice.projectId ? current.categoryId || '' : '',
-        options: [
-          { label: 'No category yet', value: '' },
-          ...categories.map((category) => ({ label: category.name, value: category.id })),
-        ],
-      },
-    ],
-    'Categories organize the tabs within a project.',
-    'Assign tab',
-  );
-  if (!next) return;
   await store.run(async () => {
-    await saveAssignment(targets(record), choice.projectId!, next.categoryId || null);
-    openProjects.value = [choice.projectId!];
+    const moved = targets(record);
+    const assigned = choice.branch !== 'only' ? subtreeTargets(moved) : moved;
+    if (choice.branch !== 'only')
+      await saveAssignment(
+        assigned,
+        choice.projectId || null,
+        choice.projectId ? choice.categoryId || null : null,
+      );
+    else {
+      await saveAssignment(
+        moved,
+        choice.projectId || null,
+        choice.projectId ? choice.categoryId || null : null,
+      );
+      // This tab only: children stay behind, promoted to the moved tab's parent level.
+      if (store.app) {
+        const parentId = record.parentRecordId || null;
+        const children = store.records.filter(
+          (item) => item.parentRecordId === record.id && !moved.includes(item),
+        );
+        if (children.length) {
+          const edits = children.map((child) => {
+            const edit = {
+              kind: 'tab_parent' as const,
+              recordId: child.id,
+              parentRecordId: parentId,
+            };
+            return { edit, before: workspaceEditBaseline(store.app!, edit) };
+          });
+          await rpc('executeWorkspaceEdit', {
+            kind: 'workspace_edits',
+            summary: 'Move branch children up',
+            edits,
+          });
+        }
+      }
+    }
+    await assignment.addTags(assigned, choice.tags);
+    if (choice.projectId) openProjects.value = [choice.projectId];
     store.notify('Tab assigned. Browser placement is unchanged.');
+    await store.refresh();
   });
 }
 async function moveToInbox(record: TabRecord) {
   await store.run(async () => {
-    await saveAssignment(targets(record), null, null);
-    store.notify('Tab moved to Inbox. AI will preserve your choice.');
+    await saveAssignment(subtreeTargets(targets(record)), null, null);
+    store.notify('Tab moved to Inbox.');
   });
 }
 async function editCategory(project: Project, category?: Category) {
@@ -811,7 +865,7 @@ async function reviewNewTabs(value: boolean) {
     <div
       data-workspace-tools
       data-scroll-fade-header
-      class="sticky top-0 z-10 flex min-w-0 flex-col gap-3 bg-canvas pb-2"
+      class="sticky top-0 z-10 flex min-w-0 flex-col gap-3 bg-canvas px-2 pt-3 pb-2"
     >
       <div class="flex min-w-0 gap-1 rounded-md bg-surface p-1" aria-label="Workspace scope">
         <UiButton
@@ -857,7 +911,7 @@ async function reviewNewTabs(value: boolean) {
           placeholder="Find a tab…"
           class="min-w-0 flex-1"
         />
-        <TabFilterControls />
+        <TabFilterControls :show-empty-categories="projectMode" />
         <UDropdownMenu
           :items="[
             {
@@ -989,11 +1043,22 @@ async function reviewNewTabs(value: boolean) {
                 :ui="{
                   root: 'w-max min-w-full',
                   list: 'w-max min-w-full justify-start',
-                  trigger: 'shrink-0 data-[state=active]:bg-hover data-[state=active]:text-ink',
+                  trigger:
+                    'relative shrink-0 data-[state=active]:bg-hover data-[state=active]:text-ink',
                   indicator: 'hidden',
                 }"
                 aria-label="Workspace projects"
-              />
+              >
+                <template #default="{ item, index }">
+                  {{ item.label }}
+                  <ProjectContextMenu
+                    v-if="projectViews[index]"
+                    :project="projectViews[index]!.project"
+                  >
+                    <span aria-hidden="true" class="absolute inset-0" />
+                  </ProjectContextMenu>
+                </template>
+              </UTabs>
             </VueDraggable>
           </UiScrollArea>
           <ProjectActions
@@ -1012,152 +1077,187 @@ async function reviewNewTabs(value: boolean) {
           @end="projectsDropped"
           @cancel="reorderGesture.finish"
         >
-          <UiDisclosure
+          <div
             v-for="view in renderedProjects"
             :key="view.project.id"
+            class="relative"
             :data-project-order-id="view.project.id"
-            drag-header
-            :label="view.project.name"
-            :flat="projectLayout === 'tabs'"
-            :count="view.records.length"
-            :open="Boolean(search || tag || groupFilter) || openProjects.includes(view.project.id)"
-            @update:open="toggleProject(view.project.id, $event)"
-            @dragenter="revealDropProject(view.project.id)"
-            @pointerenter="revealDropProject(view.project.id)"
           >
-            <template #marker
-              ><span
-                class="size-2.5 shrink-0 rounded-full"
-                :style="{ backgroundColor: projectColorStyle(view.project) }"
-            /></template>
-            <template #actions
-              ><ProjectActions
-                :project="view.project"
-                :on-add-category="() => editCategory(view.project)"
-            /></template>
-            <UiReorderList
-              class="flex min-w-0 flex-col gap-1"
-              :class="projectLayout === 'tree' && 'pl-3'"
-              :data-workspace-project="view.project.id"
-              draggable="[data-category-order-id]"
-              handle=".category-reorder-trigger"
-              :disabled="Boolean(search || tag || groupFilter)"
-              @start="reorderGesture.start"
-              @end="categoriesDropped($event, view.project)"
-              @cancel="reorderGesture.finish"
+            <UiBranchGuides variant="category" :class="{ invisible: store.draggingTabs }" />
+            <UiDisclosure
+              drag-header
+              :data-cat-tree-id="view.project.id"
+              :data-cat-tree-color="projectColorStyle(view.project)"
+              :label="view.project.name"
+              :context-items="projectMenus[view.project.id]"
+              :flat="projectLayout === 'tabs'"
+              :count="view.records.length"
+              :open="
+                Boolean(search || tag || groupFilter) || openProjects.includes(view.project.id)
+              "
+              @update:open="toggleProject(view.project.id, $event)"
+              @dragenter="revealDropProject(view.project.id)"
+              @pointerenter="revealDropProject(view.project.id)"
             >
-              <p v-if="!view.records.length" class="px-3 py-3 text-xs text-muted">
-                No open tabs in this project. Assign a tab from Inbox.
-              </p>
-              <UiDisclosure
-                v-for="section in view.sections"
-                :key="section.id"
-                :data-category-order-id="section.category?.id"
-                :drag-header="section.category ? 'category' : false"
-                :label="section.name"
-                :count="section.records.length"
-                :level="3"
-                :open="
-                  Boolean(search || tag || groupFilter) || !closedCategories.includes(section.id)
-                "
-                @update:open="toggleCategory(section.id, $event)"
+              <template #marker
+                ><span
+                  data-cat-tree-icon
+                  class="size-2.5 shrink-0 rounded-full"
+                  :style="{ backgroundColor: projectColorStyle(view.project) }"
+              /></template>
+              <template #actions
+                ><ProjectActions
+                  :project="view.project"
+                  :on-add-category="() => editCategory(view.project)"
+                  @menu-items="projectMenus[view.project.id] = $event"
+              /></template>
+              <UiReorderList
+                class="flex min-w-0 flex-col gap-1"
+                :class="projectLayout === 'tabs' ? 'pl-1' : 'pl-2'"
+                :data-workspace-project="view.project.id"
+                draggable="[data-category-order-id]"
+                handle=".category-reorder-trigger"
+                :disabled="Boolean(search || tag || groupFilter)"
+                @start="reorderGesture.start"
+                @end="categoriesDropped($event, view.project)"
+                @cancel="reorderGesture.finish"
               >
-                <template #marker
-                  ><span
-                    class="size-2 shrink-0 rounded-full"
-                    :style="{ backgroundColor: section.color }"
-                /></template>
-                <template v-if="section.category" #actions
-                  ><CategoryActions
-                    :category="section.category"
-                    @edit="editCategory(view.project, section.category)"
-                    @changed="
-                      categoryChange = $event;
-                      categoryUndone = false;
-                    "
-                /></template>
-                <VueDraggable
-                  :key="dragRevision"
-                  :model-value="
-                    section.treeRows.slice(0, limits[section.id] || 8).map((entry) => entry.record)
+                <p v-if="!view.records.length" class="px-3 py-3 text-xs text-muted">
+                  No open tabs in this project. Assign a tab from Inbox.
+                </p>
+                <UiDisclosure
+                  v-for="section in view.sections"
+                  :key="section.id"
+                  class="group/category"
+                  :data-category-order-id="section.category?.id"
+                  :data-cat-tree-id="section.id"
+                  :data-cat-tree-parent="view.project.id"
+                  :data-cat-tree-color="section.color"
+                  :drag-header="section.category ? 'category' : false"
+                  :label="section.name"
+                  :context-items="
+                    categoryMenus[section.id] ||
+                    (!section.category
+                      ? [
+                          {
+                            label: 'New tab in project',
+                            onSelect: () =>
+                              store.run(async () => {
+                                await rpc('createProjectTab', {
+                                  projectId: view.project.id,
+                                  categoryId: null,
+                                });
+                                await store.refresh();
+                              }),
+                          },
+                        ]
+                      : undefined)
                   "
-                  :disabled="Boolean(search || tag || groupFilter)"
-                  :group="{ name: 'tabflow-semantic', pull: true, put: true }"
-                  :delay="200"
-                  :delay-on-touch-only="true"
-                  :touch-start-threshold="6"
-                  filter="[data-protected=true],[role=checkbox],button[aria-haspopup=menu],[data-branch-toggle]"
-                  :prevent-on-filter="false"
-                  draggable="[data-workspace-record-id]"
-                  :animation="150"
-                  :force-fallback="true"
-                  :fallback-on-body="true"
-                  :fallback-tolerance="4"
-                  ghost-class="tab-drag-placeholder"
-                  fallback-class="tab-drag-preview"
-                  :data-project-id="view.project.id"
-                  :data-category-id="section.category?.id || ''"
-                  :data-section-id="section.id"
-                  class="relative flex min-h-10 min-w-0 flex-col"
-                  :class="
-                    section.records.length
-                      ? section.category
-                        ? 'border-l-2 pl-3'
-                        : 'pl-1'
-                      : undefined
+                  :count="section.records.length"
+                  :level="3"
+                  :open="
+                    Boolean(search || tag || groupFilter) || !closedCategories.includes(section.id)
                   "
-                  :style="{ borderColor: section.color }"
-                  :on-move="treeDrag.move"
-                  @start="treeDrag.start"
-                  @end="dropped"
+                  @update:open="toggleCategory(section.id, $event)"
                 >
-                  <UiBranchGuides
-                    v-if="store.tabTreeMode"
-                    :class="{ invisible: store.draggingTabs }"
-                  />
-                  <TransitionGroup :css="false" @enter="listMotion.enter" @leave="listMotion.leave">
-                    <WorkspaceTabRow
-                      v-for="entry in section.treeRows.slice(0, limits[section.id] || 8)"
-                      :key="entry.record.id"
-                      :record="entry.record"
-                      :tree-depth="entry.depth"
-                      :child-count="entry.childCount"
-                      :current-window-id="currentWindowId"
-                      :selecting="selecting"
-                      :selected="selected.has(entry.record.id)"
-                      draggable
-                      @toggle="toggleSelection"
-                      @native="nativeCommand"
-                      @order="reorderSemantic"
-                      @assign="assign"
-                      @inbox="moveToInbox"
-                      @activated="retainSearchPath"
-                    />
-                  </TransitionGroup>
-                  <UiLoadMore
-                    v-if="section.treeRows.length > (limits[section.id] || 8)"
-                    :key="limits[section.id] || 8"
-                    :remaining="section.treeRows.length - (limits[section.id] || 8)"
-                    @load="limits[section.id] = (limits[section.id] || 8) + 12"
-                  />
-                  <p
-                    v-if="!section.records.length"
-                    data-category-empty
-                    class="pl-15 pr-3 py-2 text-xs text-muted"
+                  <template #marker
+                    ><span
+                      data-cat-tree-icon
+                      class="size-2 shrink-0 rounded-full"
+                      :style="{ backgroundColor: section.color }"
+                  /></template>
+                  <template v-if="section.category" #actions
+                    ><span
+                      class="opacity-40 transition-opacity group-hover/category:opacity-100 group-focus-within/category:opacity-100"
+                      ><CategoryActions
+                        :category="section.category"
+                        @menu-items="categoryMenus[section.id] = $event"
+                        @edit="editCategory(view.project, section.category)"
+                        @changed="
+                          categoryChange = $event;
+                          categoryUndone = false;
+                        " /></span
+                  ></template>
+                  <VueDraggable
+                    :key="dragRevision"
+                    :model-value="
+                      section.treeRows
+                        .slice(0, limits[section.id] || 8)
+                        .map((entry) => entry.record)
+                    "
+                    :disabled="Boolean(search || tag || groupFilter)"
+                    :group="{ name: 'tabflow-semantic', pull: true, put: true }"
+                    :delay="200"
+                    :delay-on-touch-only="true"
+                    :touch-start-threshold="6"
+                    filter="[data-protected=true],[role=checkbox],button[aria-haspopup=menu],[data-branch-toggle]"
+                    :prevent-on-filter="false"
+                    draggable="[data-workspace-record-id]"
+                    :animation="150"
+                    :force-fallback="true"
+                    :fallback-on-body="true"
+                    :fallback-tolerance="4"
+                    ghost-class="tab-drag-placeholder"
+                    fallback-class="tab-drag-preview"
+                    :data-project-id="view.project.id"
+                    :data-category-id="section.category?.id || ''"
+                    :data-section-id="section.id"
+                    class="relative flex min-h-10 min-w-0 flex-col"
+                    :class="section.records.length ? 'pl-3' : undefined"
+                    :on-move="treeDrag.move"
+                    @start="treeDrag.start"
+                    @end="dropped"
                   >
-                    No open tabs.
-                  </p>
-                </VueDraggable>
-              </UiDisclosure>
-            </UiReorderList>
-          </UiDisclosure>
+                    <UiBranchGuides
+                      v-if="store.tabTreeMode"
+                      :class="{ invisible: store.draggingTabs }"
+                    />
+                    <TransitionGroup
+                      :css="false"
+                      @enter="listMotion.enter"
+                      @leave="listMotion.leave"
+                    >
+                      <WorkspaceTabRow
+                        v-for="entry in section.treeRows.slice(0, limits[section.id] || 8)"
+                        :key="entry.record.id"
+                        :record="entry.record"
+                        :tree-depth="entry.depth"
+                        :child-count="entry.childCount"
+                        :current-window-id="currentWindowId"
+                        :selecting="selecting"
+                        :selected="selected.has(entry.record.id)"
+                        draggable
+                        @toggle="toggleSelection"
+                        @native="nativeCommand"
+                        @order="reorderSemantic"
+                        @assign="assign"
+                        @inbox="moveToInbox"
+                        @activated="retainSearchPath"
+                      />
+                    </TransitionGroup>
+                    <UiLoadMore
+                      v-if="section.treeRows.length > (limits[section.id] || 8)"
+                      :key="limits[section.id] || 8"
+                      :remaining="section.treeRows.length - (limits[section.id] || 8)"
+                      @load="limits[section.id] = (limits[section.id] || 8) + 12"
+                    />
+                    <p
+                      v-if="!section.records.length"
+                      data-category-empty
+                      class="pl-9 pr-3 py-2 text-xs text-muted"
+                    >
+                      No open tabs.
+                    </p>
+                  </VueDraggable>
+                </UiDisclosure>
+              </UiReorderList>
+            </UiDisclosure>
+          </div>
         </UiReorderList>
       </template>
       <template v-else>
         <div v-if="scope.kind === 'inbox'" class="flex flex-col gap-2 border-b border-line pb-3">
-          <p class="text-xs text-muted">
-            Tabs awaiting a place. Assign them manually or ask the assistant for a proposal.
-          </p>
+          <p class="text-xs text-muted">Tabs without a project.</p>
           <UiToggle
             :model-value="store.app?.settings.maintainCollectionReview || false"
             label="Suggest organization for new tabs"

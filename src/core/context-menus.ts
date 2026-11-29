@@ -58,7 +58,10 @@ export function nativeContextMenus(
     return created;
   }
   async function populate(prefix: string, contexts: ['page', 'link', 'action'] | ['tab']) {
-    if (!(await create({ id: prefix, title: 'TabFlow', contexts }))) return false;
+    if (!(await create({ id: prefix, title: 'TabFlow', contexts }))) {
+      report(new Error(`Native ${contexts.join('/')} menu could not be registered.`));
+      return false;
+    }
     const pageContexts =
       contexts[0] === 'tab' ? (['tab'] as ['tab']) : (['page', 'action'] as ['page', 'action']);
     const add = (
@@ -93,6 +96,13 @@ export function nativeContextMenus(
         expected: { [record.id]: { url: record.url, navigationVersion: record.navigationVersion } },
       });
     });
+    await add('force', 'Force suspend tab', async (_info, tab) => {
+      if (tab?.id === undefined || tab.incognito) throw new Error('Choose a normal browser tab.');
+      await chrome.sidePanel.open({ windowId: tab.windowId });
+      await chrome.storage.session.set({
+        [`workspaceForceConfirm:${tab.windowId}`]: { tabId: tab.id, at: Date.now() },
+      });
+    });
     const organize = `${prefix}-organize`;
     await create({
       id: organize,
@@ -116,7 +126,7 @@ export function nativeContextMenus(
     await add('inbox', 'Inbox', async (_info, tab) => assign(tab, null, null), organize);
     const projects = (await db.all('projects')).sort((a, b) => a.name.localeCompare(b.name));
     const categories = await db.all('categories');
-    for (const project of projects.slice(0, 24)) {
+    for (const project of projects.slice(0, 8)) {
       const parentId = `${prefix}-project-${project.id}`;
       await create({
         id: parentId,
@@ -153,10 +163,13 @@ export function nativeContextMenus(
     }
     await add(
       'manage',
-      'All projects in TabFlow…',
+      'Choose project in TabFlow…',
       async (_info, tab) => {
-        const { record } = await target(tab);
-        await show('reveal', record.id);
+        if (tab?.id === undefined || tab.incognito) throw new Error('Choose a normal browser tab.');
+        await chrome.sidePanel.open({ windowId: tab.windowId });
+        await chrome.storage.session.set({
+          [`workspaceAssignConfirm:${tab.windowId}`]: { tabId: tab.id, at: Date.now() },
+        });
       },
       organize,
     );
@@ -178,10 +191,11 @@ export function nativeContextMenus(
   }
   if (chrome.contextMenus?.onClicked)
     chrome.contextMenus.onClicked.addListener((info, tab) => {
-      if (!String(info.menuItemId).startsWith('tabflow-')) return;
-      const handler = handlers.get(String(info.menuItemId));
+      const id = String(info.menuItemId);
+      if (!id.startsWith('tabflow-')) return;
+      const handler = handlers.get(id);
       if (!handler) return;
-      if (String(info.menuItemId).endsWith('-reveal')) {
+      if (id.endsWith('-reveal') || id.endsWith('-force') || id.endsWith('-manage')) {
         void handler(info, tab).catch(report);
         return;
       }
@@ -212,9 +226,9 @@ export function nativeContextMenus(
           }),
         );
         handlers.clear();
-        await populate('tabflow-page', ['page', 'link', 'action']);
+        const pageStrip = await populate('tabflow-page', ['page', 'link', 'action']);
         const tabStrip = await populate('tabflow-tab', ['tab']);
-        await chrome.storage.local.set({ nativeContextMenuSupport: { tabStrip } });
+        await chrome.storage.local.set({ nativeContextMenuSupport: { pageStrip, tabStrip } });
       });
     return tail;
   };

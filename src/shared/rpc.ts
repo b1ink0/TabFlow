@@ -94,6 +94,10 @@ export interface RpcMap {
     };
     response: Operation;
   };
+  createProjectTab: {
+    payload: { projectId: string; categoryId: string | null };
+    response: void;
+  };
   redo: { payload: { id: string }; response: Operation };
   redoAssistantChange: {
     payload: { id: string };

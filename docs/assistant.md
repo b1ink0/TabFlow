@@ -8,7 +8,10 @@ The composer's + menu attaches images or workspace objects: tabs, windows, proje
 
 The assistant can search existing tabs, compare references, suggest related open pages, prepare metadata edits and propose browser operations. It has no web-search tool. Tools controls the available operation modes and scope.
 
-![Example organization conversation](images/assistant.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/assistant.png">
+  <img alt="Example organization conversation" src="images/assistant-light.png">
+</picture>
 
 ## Organization drafts
 
@@ -16,7 +19,10 @@ Analysis proposes projects, categories, assignments and optional tags. Large col
 
 A draft can be renamed, refined, copied or merged with another draft. Projects/categories and assignments remain editable. Unwanted tabs can be removed from the draft without closing their browser pages. Tag suggestions remain independent of project/category choices.
 
-![Organization draft review](images/proposal.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/proposal.png">
+  <img alt="Organization draft review" src="images/proposal-light.png">
+</picture>
 
 Review organization opens the draft. Apply organization saves its assignments and proposed tags. Creating native project windows is a separate copy operation. Saving or refining a draft does not apply it.
 

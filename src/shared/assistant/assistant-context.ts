@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AppState } from '../types';
+import type { CollectionProposal } from '../types';
 import { workspaceTags } from '../tabs/tags';
 
 export const attachmentSchema = z.object({
@@ -15,7 +15,9 @@ export function snapshotAttachments(input: unknown): AssistantAttachment[] {
   return z.array(attachmentSchema).max(100).parse(input);
 }
 
-function* catalogEntries(app: AppState): Generator<AssistantAttachment> {
+function* catalogEntries(
+  app: import('../types').ProposalReviewAppState,
+): Generator<AssistantAttachment> {
   for (const item of app.collectionProposals)
     yield {
       kind: 'proposal',
@@ -36,11 +38,13 @@ function* catalogEntries(app: AppState): Generator<AssistantAttachment> {
   for (const item of app.records)
     if (item.live) yield { kind: 'tab', id: item.id, label: item.title || item.url };
 }
-export function attachmentCatalog(app: AppState): AssistantAttachment[] {
+export function attachmentCatalog(
+  app: import('../types').ProposalReviewAppState,
+): AssistantAttachment[] {
   return [...catalogEntries(app)];
 }
 export function searchAttachments(
-  app: AppState,
+  app: import('../types').ProposalReviewAppState,
   query: string,
   offset = 0,
   limit = 50,
@@ -68,10 +72,26 @@ export function searchAttachments(
 }
 
 /** Resolve once when sending; later tabs joining a window/tag must not expand a saved request. */
-export function resolveAttachments(app: AppState, input: AssistantAttachment[]): string[] {
+export async function resolveAttachments(
+  app: import('../types').ProposalReviewAppState,
+  input: AssistantAttachment[],
+  loadProposal?: (id: string) => Promise<CollectionProposal | undefined>,
+): Promise<string[]> {
   const attachments = snapshotAttachments(input);
   const catalog = attachmentCatalog(app);
   const ids = new Set<string>();
+  const proposalScopes = new Map<string, string[]>();
+  for (const attachment of attachments)
+    if (attachment.kind === 'proposal') {
+      const proposal = await loadProposal?.(attachment.id);
+      proposalScopes.set(
+        attachment.id,
+        proposal?.scopeRecordIds || [
+          ...(proposal?.assignments.map((item) => item.recordId) || []),
+          ...(proposal?.unresolvedRecordIds || []),
+        ],
+      );
+    }
   for (const attachment of attachments) {
     if (attachment.kind === 'selection') {
       if (!attachment.recordIds?.length) throw new Error('Attached selection is empty.');
@@ -97,17 +117,7 @@ export function resolveAttachments(app: AppState, input: AssistantAttachment[]):
                 ? (membership ? membership.projectId : record.projectId) === attachment.id
                 : attachment.kind === 'category'
                   ? membership?.categoryId === attachment.id
-                  : (() => {
-                      const proposal = app.collectionProposals.find(
-                        (item) => item.id === attachment.id,
-                      );
-                      return (
-                        proposal?.scopeRecordIds || [
-                          ...(proposal?.assignments.map((item) => item.recordId) || []),
-                          ...(proposal?.unresolvedRecordIds || []),
-                        ]
-                      ).includes(record.id);
-                    })();
+                  : (proposalScopes.get(attachment.id) || []).includes(record.id);
       if (matches) ids.add(record.id);
     }
   }

@@ -99,11 +99,18 @@ export function startBackground() {
     }
     clearTimeout(timer);
     timer = setTimeout(() => {
-      void engine.serialized(flushPendingOrganizationTabs).catch((error: unknown) => {
-        report(error);
-        clearTimeout(timer);
-        timer = setTimeout(() => schedule(), 5000);
-      });
+      void engine
+        .serialized(flushPendingOrganizationTabs)
+        .catch((error: unknown) => {
+          report(error);
+          clearTimeout(timer);
+          timer = setTimeout(() => schedule(), 5000);
+        })
+        .finally(() => {
+          void chrome.runtime
+            .sendMessage({ type: 'workspaceChanged', payload: {} })
+            .catch(() => undefined);
+        });
     }, 400);
   };
   const openDashboard = async (view?: string) => {
@@ -254,24 +261,30 @@ export function startBackground() {
   });
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name !== 'heartbeat') return;
-    void engine
-      .serialized(async () => {
-        await engine.reconcile();
-        await engine.repairPlaceholderFavicons();
-        await engine.trackFocus();
-        await engine.captureCurrentPreview();
-        await engine.inspectionStep();
-        await engine.recoverCancelledInspections();
-        await engine.autoSuspend();
+    // Each step is its own serialized task so interactive requests (focus,
+    // reveal) interleave between steps instead of waiting for one long chain.
+    const step = <T>(task: () => Promise<T>) => engine.serialized(task);
+    void step(() => engine.reconcile())
+      .then(() => step(() => engine.repairPlaceholderFavicons()))
+      .then(() => step(() => engine.trackFocus()))
+      .then(() => step(() => engine.captureCurrentPreview()))
+      .then(() => step(() => engine.inspectionStep()))
+      .then(() => step(() => engine.recoverCancelledInspections()))
+      .then(() => step(() => engine.autoSuspend()))
+      .then(() => {
         runBrowserJobs();
-        await engine.automaticBackup();
-        const saved = await chrome.storage.local.get('lastCheckpoint');
-        const last = Number(saved.lastCheckpoint) || 0;
-        if (Date.now() - last > 600000) {
-          await engine.snapshot('Automatic checkpoint', true);
-          await chrome.storage.local.set({ lastCheckpoint: Date.now() });
-        }
+        return step(() => engine.automaticBackup());
       })
+      .then(() =>
+        step(async () => {
+          const saved = await chrome.storage.local.get('lastCheckpoint');
+          const last = Number(saved.lastCheckpoint) || 0;
+          if (Date.now() - last > 600000) {
+            await engine.snapshot('Automatic checkpoint', true);
+            await chrome.storage.local.set({ lastCheckpoint: Date.now() });
+          }
+        }),
+      )
       .catch(report);
   });
   async function route(
@@ -372,6 +385,8 @@ export function startBackground() {
         });
       case 'tabCommand':
         return engine.tabCommand(request.payload);
+      case 'createProjectTab':
+        return engine.createProjectTab(request.payload);
       case 'redo': {
         const operation = await engine.redoOperation(request.payload.id);
         if (operation.queued) runBrowserJobs();
@@ -543,10 +558,12 @@ export function startBackground() {
         return engine.recoverCancelledInspections();
       case 'focus': {
         const r = await db.get('records', request.payload.id);
-        if (!r?.live || r.windowId === undefined || r.tabId === undefined)
-          throw new Error('Tab is closed.');
-        await chrome.windows.update(r.windowId, { focused: true });
-        await chrome.tabs.update(r.tabId, { active: true });
+        if (!r?.live || r.tabId === undefined) throw new Error('Tab is closed.');
+        // Read the live tab: a stored window can be stale after session
+        // restore or a move, which would focus the wrong window.
+        const tab = await chrome.tabs.get(r.tabId);
+        await chrome.windows.update(tab.windowId, { focused: true });
+        await chrome.tabs.update(tab.id, { active: true });
         return;
       }
       case 'groupUpdate':
@@ -580,6 +597,7 @@ export function startBackground() {
     if (
       message.type === 'updateProgress' ||
       message.type === 'localDataChanged' ||
+      message.type === 'workspaceChanged' ||
       message.type === 'workspaceIntent'
     )
       return false;
@@ -596,7 +614,11 @@ export function startBackground() {
     const response =
       request.type === 'resolvePermissionReview'
         ? resolvePermissionReview(request.payload.id)
-        : engine.serialized(() => route(request, sender), request.type === 'focus');
+        : // Interactive focus is a direct user click and cannot conflict with
+          // serialized browser mutations, so it never waits behind the queue.
+          request.type === 'focus'
+          ? route(request, sender)
+          : engine.serialized(() => route(request, sender));
     void response.then(
       (value) => {
         if (

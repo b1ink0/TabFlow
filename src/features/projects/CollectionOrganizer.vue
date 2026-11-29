@@ -160,13 +160,8 @@ watch(
 const pendingOptions = computed(() =>
   pendingProposals.value.map((proposal) => ({
     label: `${
-      proposal.name ||
-      proposal.projects
-        .slice(0, 2)
-        .map((project) => project.name)
-        .join(', ') ||
-      'Untitled proposal'
-    } · ${proposal.scopeRecordIds?.length ?? proposal.assignments.length + proposal.unresolvedRecordIds.length} tabs`,
+      proposal.name || proposal.projectNames.join(', ') || 'Untitled proposal'
+    } · ${proposal.tabCount} tabs`,
     value: proposal.id,
   })),
 );
@@ -178,6 +173,31 @@ const applied = computed(
           proposal.status === 'applied' || (proposal.copyState && proposal.status !== 'undone'),
       )
       .sort((a, b) => b.createdAt - a.createdAt)[0],
+);
+const fullProposals = ref(new Map<string, CollectionProposal>());
+async function loadProposalFull(id: string | undefined, force = false) {
+  if (!id || (!force && fullProposals.value.has(id))) return;
+  const proposal = await rpc('getCollectionProposal', { id });
+  const next = new Map(fullProposals.value);
+  if (proposal) next.set(id, proposal);
+  else next.delete(id);
+  fullProposals.value = next;
+}
+const pendingFull = computed(() =>
+  pending.value ? fullProposals.value.get(pending.value.id) : undefined,
+);
+const appliedFull = computed(() =>
+  applied.value ? fullProposals.value.get(applied.value.id) : undefined,
+);
+watch(
+  () => [pending.value?.id, applied.value?.id],
+  ([pendingId, appliedId]) => {
+    void store.run(async () => {
+      await loadProposalFull(pendingId);
+      await loadProposalFull(appliedId);
+    });
+  },
+  { immediate: true },
 );
 const records = computed(() => store.records);
 const recordById = computed(() => new Map(records.value.map((record) => [record.id, record])));
@@ -192,14 +212,7 @@ const eligibleCount = computed(
         ),
     ).length ?? 0,
 );
-const scopedCount = computed(
-  () =>
-    pending.value?.scopeRecordIds?.length ??
-    new Set([
-      ...(pending.value?.assignments.map((item) => item.recordId) ?? []),
-      ...(pending.value?.unresolvedRecordIds ?? []),
-    ]).size,
-);
+const scopedCount = computed(() => pending.value?.tabCount ?? 0);
 const reviewDraft = ref<CollectionDraft | null>(null);
 const selectedDraftTabs = ref(new Set<string>());
 const excludedOpen = ref(false);
@@ -270,12 +283,9 @@ const reviewBusy = ref(false);
 const expandedSummary = ref(false);
 const unresolvedChoices = ref<Record<string, string>>({});
 watch(
-  () =>
-    pending.value
-      ? `${pending.value.id}:${pending.value.updatedAt || pending.value.createdAt}`
-      : '',
+  () => [pending.value?.id ?? '', pendingFull.value],
   () => {
-    const proposal = pending.value;
+    const proposal = pendingFull.value;
     if (proposal && !dirtyIds.value.has(proposal.id))
       draftBases.set(proposal.id, tagHash(proposal));
     reviewDraft.value =
@@ -661,12 +671,14 @@ function assignUnresolved(recordId: string) {
   );
 }
 const groupActions = computed(() =>
-  applied.value && !applied.value.copyState && store.app
-    ? nativeGroupActions(applied.value, store.app)
+  appliedFull.value && !appliedFull.value.copyState && store.app
+    ? nativeGroupActions(appliedFull.value, store.app)
     : [],
 );
 const copyOperation = computed(() =>
-  store.app?.operations.find((operation) => operation.id === applied.value?.copyState?.operationId),
+  store.app?.operations.find(
+    (operation) => operation.id === appliedFull.value?.copyState?.operationId,
+  ),
 );
 async function connectAnalysis(analysis: CollectionAnalysis, label: string, start = false) {
   const link = await chat.connectCollectionAnalysis(analysis, label);
@@ -855,10 +867,9 @@ async function reloadSavedDraft() {
   try {
     await store.run(async () => {
       await store.refresh();
-      const current = store.app?.collectionProposals.find(
-        (item) => item.id === id && item.status === 'pending',
-      );
-      if (!current) throw new Error('This draft is no longer pending.');
+      const current = await rpc('getCollectionProposal', { id });
+      if (!current || current.status !== 'pending')
+        throw new Error('This draft is no longer pending.');
       dirtyIds.value = new Set([...dirtyIds.value].filter((item) => item !== id));
       reviewDraft.value = editableProposal(current);
       draftCache.set(id, reviewDraft.value);
@@ -1082,18 +1093,26 @@ async function undoOrganization() {
     </UModal>
     <AssistantRunTiming v-if="latestAnalysisMessage" :message="latestAnalysisMessage" />
     <InferenceHistory :analysis-id="analysisKey" />
-    <p v-if="analysisProgress" class="text-xs text-muted" role="status">
-      {{ analysisProgress.classifiedIds.length }} / {{ analysisProgress.scope.length }} categories
-      checked
-      <span v-if="analysisProgress.taggingRequested">
-        ? {{ tagProgress.completed }} / {{ analysisProgress.scope.length }} tabs processed for
+    <p
+      v-if="analysisProgress"
+      class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted"
+      role="status"
+    >
+      <span
+        >{{ analysisProgress.classifiedIds.length }} /
+        {{ analysisProgress.scope.length }} categories checked</span
+      >
+      <span v-if="analysisProgress.taggingRequested"
+        >{{ tagProgress.completed }} / {{ analysisProgress.scope.length }} tabs processed for
         tags</span
       >
-      <span v-else> ? Tags optional</span>
-      <span v-if="tagProgress.review"> ? {{ tagProgress.review }} need tag review</span>
-      <template v-if="analysisProgress.taxonomyProgress">
-        ? {{ analysisProgress.taxonomyProgress.cursor }} /
-        {{ analysisProgress.taxonomyProgress.sources.length }} project meanings reconciled</template
+      <span v-else>Tags optional</span>
+      <span v-if="tagProgress.review">{{ tagProgress.review }} need tag review</span>
+      <template v-if="analysisProgress.taxonomyProgress"
+        ><span
+          >{{ analysisProgress.taxonomyProgress.cursor }} /
+          {{ analysisProgress.taxonomyProgress.sources.length }} project meanings reconciled</span
+        ></template
       >
     </p>
     <p v-if="analysisProgress?.legacyCategoriesRetained" class="text-xs text-muted" role="status">
@@ -1230,8 +1249,8 @@ async function undoOrganization() {
         />
       </label>
       <ProposalHistory
-        :proposal="pending"
-        :disabled="reviewBusy || dirtyIds.has(pending.id)"
+        :proposal="pendingFull"
+        :disabled="reviewBusy || dirtyIds.has(pending?.id || '')"
         @restored="reloadSavedDraft"
       />
       <p class="text-xs text-muted">
@@ -1790,7 +1809,7 @@ async function undoOrganization() {
           @click="confirmDismiss = false"
           >Keep draft</UiButton
         ><UiButton
-          v-if="!pending?.sourceJobIds?.length"
+          v-if="!pendingFull?.sourceJobIds?.length"
           size="small"
           :title="`Create ${projectedWindowCount} new windows with sleeping copies. Original tabs stay in place.`"
           @click="apply('copy')"
@@ -1800,16 +1819,17 @@ async function undoOrganization() {
         >
       </div>
     </article>
-    <div v-else-if="applied" class="flex flex-wrap items-center gap-3 pt-2">
-      <div v-if="applied.copyState" class="flex min-w-0 flex-1 flex-col gap-2 text-xs text-muted">
+    <div v-else-if="applied" class="flex flex-col gap-3 pt-2">
+      <div v-if="appliedFull?.copyState" class="flex min-w-0 flex-col gap-2 text-xs text-muted">
         <p>
-          {{ applied.copyState.entries.filter((entry) => entry.created).length }} /
-          {{ applied.copyState.entries.length }} copies · {{ applied.copyState.windows.length }} new
-          project windows · {{ copyOperation?.status }}. Originals retained. Copies start sleeping;
-          native groups represent categories.
+          {{ appliedFull.copyState.entries.filter((entry) => entry.created).length }} /
+          {{ appliedFull.copyState.entries.length }} copies ·
+          {{ appliedFull.copyState.windows.length }} new project windows ·
+          {{ copyOperation?.status }}. Originals retained. Copies start sleeping; native groups
+          represent categories.
         </p>
         <p
-          v-for="entry in applied.copyState.entries.filter((item) => item.error)"
+          v-for="entry in appliedFull.copyState.entries.filter((item) => item.error)"
           :key="entry.recordId"
           role="status"
         >
@@ -1821,35 +1841,37 @@ async function undoOrganization() {
           and later tabs are retained.
         </p>
       </div>
-      <p v-else-if="groupActions.length" class="min-w-0 flex-1 text-xs leading-5 text-muted">
+      <p v-else-if="groupActions.length" class="text-xs leading-5 text-muted">
         Your project/category structure is saved in TabFlow. {{ groupActions.length }} optional
         native group actions are available in the current windows. Creating them changes browser
         groups and is snapshotted; pinned, locked, uncertain and stale tabs are skipped.
       </p>
-      <p v-else class="min-w-0 flex-1 text-xs leading-5 text-muted">
+      <p v-else class="text-xs leading-5 text-muted">
         Your project/category structure is saved in TabFlow. Browser tabs remain in their current
         windows. Undo restores these assignments while retaining newer manual corrections.
       </p>
-      <UiButton
-        v-if="
-          groupActions.length ||
-          (applied.copyState &&
-            !applied.copyState.undoStarted &&
-            copyOperation?.status !== 'complete')
-        "
-        size="small"
-        @click="createNativeGroups"
-        >{{
-          applied.copyState ? 'Retry remaining creation' : 'Create native category groups'
-        }}</UiButton
-      >
-      <UiButton
-        v-if="applied?.appliedMemberships || applied.copyState"
-        size="small"
-        variant="ghost"
-        @click="undoOrganization"
-        >Undo organization</UiButton
-      >
+      <div class="flex flex-wrap items-center gap-2">
+        <UiButton
+          v-if="
+            groupActions.length ||
+            (appliedFull?.copyState &&
+              !appliedFull.copyState.undoStarted &&
+              copyOperation?.status !== 'complete')
+          "
+          size="small"
+          @click="createNativeGroups"
+          >{{
+            appliedFull?.copyState ? 'Retry remaining creation' : 'Create native category groups'
+          }}</UiButton
+        >
+        <UiButton
+          v-if="appliedFull?.appliedMemberships || appliedFull?.copyState"
+          size="small"
+          variant="ghost"
+          @click="undoOrganization"
+          >Undo organization</UiButton
+        >
+      </div>
     </div>
   </section>
 </template>

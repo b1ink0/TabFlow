@@ -10,6 +10,7 @@ import { navigation } from './navigation';
 import UiButton from '../../ui/UiButton.vue';
 import UiThemeToggle from '../../ui/UiThemeToggle.vue';
 import UiScrollArea from '../../ui/UiScrollArea.vue';
+import ProjectContextMenu from '../projects/ProjectContextMenu.vue';
 import { useWorkspace } from '../../stores/workspace';
 import { projectColorStyle } from '../../shared/tabs/category-colors';
 import { cn } from '../../shared/utils/cn';
@@ -52,7 +53,7 @@ function navigate(id: string) {
     </div>
     <UiScrollArea
       class="min-h-0 flex-1"
-      content-class="flex flex-col gap-6"
+      content-class="flex flex-col gap-6 pr-1.5"
       label="Application navigation"
     >
       <nav
@@ -116,44 +117,50 @@ function navigate(id: string) {
           @end="projectsDropped"
           @cancel="reorderGesture.finish"
         >
-          <UiButton
+          <ProjectContextMenu
             v-for="project in store.orderedProjects"
             :key="project.id"
-            :data-project-order-id="project.id"
-            variant="ghost"
-            size="small"
-            :square="collapsed"
-            :title="project.name"
-            :aria-current="
-              store.view === 'projects' && store.activeProject?.id === project.id
-                ? 'page'
-                : undefined
-            "
-            :class="
-              cn(
-                'min-w-0 gap-2',
-                collapsed ? 'justify-center px-0' : 'w-full justify-start px-2.5',
-                store.activeProject?.id === project.id &&
-                  store.view === 'projects' &&
-                  'bg-selected text-ink',
-              )
-            "
-            @click="
-              store.projectFilter = project.id;
-              navigate('projects');
-            "
+            :project="project"
           >
-            <span
-              class="flex size-5 shrink-0 items-center justify-center rounded bg-raised text-xs"
-              :style="{ color: projectColorStyle(project) }"
-              >{{ project.name.slice(0, 1).toUpperCase() }}</span
-            ><span v-if="!collapsed" data-reorder-label class="min-w-0 flex-1 truncate text-left">{{
-              project.name
-            }}</span
-            ><span v-if="!collapsed" class="text-xs tabular-nums text-muted">{{
-              store.records.filter((record) => record.projectId === project.id).length
-            }}</span>
-          </UiButton>
+            <UiButton
+              :data-project-order-id="project.id"
+              variant="ghost"
+              size="small"
+              :square="collapsed"
+              :title="project.name"
+              :aria-current="
+                store.view === 'projects' && store.activeProject?.id === project.id
+                  ? 'page'
+                  : undefined
+              "
+              :class="
+                cn(
+                  'min-w-0 gap-2',
+                  collapsed ? 'justify-center px-0' : 'w-full justify-start px-2.5',
+                  store.activeProject?.id === project.id &&
+                    store.view === 'projects' &&
+                    'bg-selected text-ink',
+                )
+              "
+              @click="
+                store.projectFilter = project.id;
+                navigate('projects');
+              "
+            >
+              <span
+                class="flex size-5 shrink-0 items-center justify-center rounded bg-raised text-xs"
+                :style="{ color: projectColorStyle(project) }"
+                >{{ project.name.slice(0, 1).toUpperCase() }}</span
+              ><span
+                v-if="!collapsed"
+                data-reorder-label
+                class="min-w-0 flex-1 truncate text-left"
+                >{{ project.name }}</span
+              ><span v-if="!collapsed" class="text-xs tabular-nums text-muted">{{
+                store.records.filter((record) => record.projectId === project.id).length
+              }}</span>
+            </UiButton>
+          </ProjectContextMenu>
           <p
             v-if="!collapsed && !store.app?.projects.length"
             class="px-2.5 py-2 text-xs text-muted"

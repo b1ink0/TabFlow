@@ -25,7 +25,13 @@ import { workspaceReviewTools } from '../tools/workspace-tools';
 import type { AssistantToolEvent } from '../../shared/assistant/assistant';
 import { assistantProjectSchema, type AssistantSource } from '../../shared/assistant/assistant';
 import { validateCollectionDraft } from '../../shared/model';
-import type { CollectionDraft, CollectionProposal, TabRecord } from '../../shared/types';
+import type {
+  CollectionDraft,
+  CollectionProposal,
+  CollectionProposalSummary,
+  ProposalReviewAppState,
+  TabRecord,
+} from '../../shared/types';
 import {
   workspaceEditBaseline,
   workspaceEditDraftSchema,
@@ -47,7 +53,6 @@ import {
   reclassifyUnresolvedCollection,
 } from '../workflows/generation';
 
-import type { AppState } from '../../shared/types';
 import type {
   ConversationHistory,
   ConversationOptions,
@@ -57,7 +62,7 @@ import type { ConversationRequest, ConversationSession } from '../runtime/model-
 import { defineTool } from './definition';
 import { workspaceTags } from '../../shared/tabs/tags';
 export async function createConversationSession(
-  app: AppState,
+  app: ProposalReviewAppState,
   question: string,
   conversation: ConversationHistory = [],
   signal?: AbortSignal,
@@ -210,15 +215,25 @@ export async function createConversationSession(
         ? proposal.scopeRecordIds
         : [...proposal.assignments.map((item) => item.recordId), ...proposal.unresolvedRecordIds],
     );
+  const fullProposal = (
+    proposal: CollectionProposal | CollectionProposalSummary | undefined,
+  ): CollectionProposal | undefined =>
+    proposal && 'assignments' in proposal ? proposal : undefined;
+  const loadFull = async (id: string | undefined) => {
+    if (!id) return undefined;
+    const reference = reviewApp.collectionProposals.find((item) => item.id === id);
+    if (reference && 'assignments' in reference) return reference;
+    return options.onReadCollectionProposal?.(id);
+  };
   const newCollectionRequested =
     /\b(new|another|separate|different)\b.{0,50}\b(proposal|plan|organization)\b/i.test(question);
   let linkedCollectionId = newCollectionRequested
     ? undefined
     : options.resume?.collectionProposalId || options.activeCollectionProposalId;
-  const retainedCollection = () => {
+  const retainedCollection = async () => {
     const id = linkedCollectionId;
     if (!id) return undefined;
-    const saved = app.collectionProposals.find((item) => item.id === id);
+    const saved = await loadFull(id);
     if (!saved && !options.resume) return undefined;
     if (!saved)
       throw new Error(
@@ -245,7 +260,10 @@ export async function createConversationSession(
     });
   };
   // Tool reads see accepted local writes in this turn without mutating the caller's snapshot.
-  const reviewApp = { ...app, collectionProposals: [...app.collectionProposals] };
+  const reviewApp: ProposalReviewAppState = {
+    ...app,
+    collectionProposals: [...app.collectionProposals],
+  };
   const clearFinishedCheckpoint = async () => {
     const saved = await options.collectionCheckpoint?.load();
     if (saved?.skippedRecordIds?.length || saved?.skippedTagRecordIds?.length) return;
@@ -301,7 +319,9 @@ export async function createConversationSession(
       tagCompletion.value = committed;
       return committed;
     }
-    const saved = reviewApp.collectionProposals.find((item) => item.id === proposalId);
+    const saved = fullProposal(
+      reviewApp.collectionProposals.find((item) => item.id === proposalId),
+    );
     if (!saved) throw new Error('Use an exact saved pending proposal ID.');
     const attachedScope = options.context?.scopeRecordIds;
     const selected = recordIds.length
@@ -476,12 +496,12 @@ export async function createConversationSession(
       collectionPrepared = false;
       preparedCollectionId = undefined;
     }
-    const pending =
-      savedAnalysis.purpose === 'scoped'
+    const pendingReference =
+      savedAnalysis.purpose === 'scoped' || !linkedCollectionId
         ? undefined
-        : reviewApp.collectionProposals.find(
-            (item) => item.id === linkedCollectionId && item.status === 'pending',
-          );
+        : await loadFull(linkedCollectionId);
+    const pending =
+      pendingReference && pendingReference.status === 'pending' ? pendingReference : undefined;
     if (savedAnalysis.purpose === 'reclassify') {
       if (!pending)
         throw new Error(
@@ -501,7 +521,7 @@ export async function createConversationSession(
         collectionPrepared: true,
       };
     }
-    const retained = savedAnalysis.purpose === 'scoped' ? undefined : retainedCollection();
+    const retained = savedAnalysis.purpose === 'scoped' ? undefined : await retainedCollection();
     if (retained)
       return {
         answer: 'The completed organization proposal is already saved for review in Projects.',
@@ -549,10 +569,11 @@ export async function createConversationSession(
   const activeTagTarget = reviewApp.collectionProposals.find(
     (item) => item.id === linkedCollectionId && item.status === 'pending' && !item.copyState,
   );
+  const activeTagProposal = activeTagTarget ? await loadFull(activeTagTarget.id) : undefined;
   if (
     !options.resume &&
     !images.length &&
-    activeTagTarget &&
+    activeTagProposal &&
     options.onCollectionTags &&
     options.collectionCheckpoint
   ) {
@@ -580,9 +601,9 @@ export async function createConversationSession(
           content: JSON.stringify({
             request: question,
             activeProposal: {
-              id: activeTagTarget.id,
-              assignedTabs: activeTagTarget.assignments.length,
-              uncertainTabs: activeTagTarget.unresolvedRecordIds.length,
+              id: activeTagProposal.id,
+              assignedTabs: activeTagProposal.assignments.length,
+              uncertainTabs: activeTagProposal.unresolvedRecordIds.length,
             },
             attachedTabCount: options.context?.scopeRecordIds?.length ?? null,
           }),
@@ -633,19 +654,19 @@ export async function createConversationSession(
           tool: 'analyze_proposal_tags',
           phase: 'requested',
           summary: 'Analyze all proposal tags',
-          details: JSON.stringify({ proposalId: activeTagTarget.id, recordIds: [] }),
+          details: JSON.stringify({ proposalId: activeTagProposal.id, recordIds: [] }),
           createdAt: Date.now(),
         });
-        const result = await runProposalTags(activeTagTarget.id);
+        const result = await runProposalTags(activeTagProposal.id);
         await options.onToolEvent?.({
           id: tagEventId,
           tool: 'analyze_proposal_tags',
           phase: 'returned',
           summary: `Tags saved for ${result.processed} tabs`,
-          details: JSON.stringify({ proposalId: activeTagTarget.id, ...result, applied: false }),
+          details: JSON.stringify({ proposalId: activeTagProposal.id, ...result, applied: false }),
           createdAt: Date.now(),
         });
-        const answer = `Tag analysis saved in proposal ${activeTagTarget.id}. ${result.processed} tabs processed, ${result.tagged} with accepted tag suggestions, ${result.needsReview} need tag review, ${result.skipped} skipped. Projects and categories were preserved. Organization remains pending; nothing was applied.`;
+        const answer = `Tag analysis saved in proposal ${activeTagProposal.id}. ${result.processed} tabs processed, ${result.tagged} with accepted tag suggestions, ${result.needsReview} need tag review, ${result.skipped} skipped. Projects and categories were preserved. Organization remains pending; nothing was applied.`;
         options.onText?.(answer);
         return {
           answer,
@@ -718,10 +739,8 @@ export async function createConversationSession(
               changesRequireOwnerApply: true,
             },
             activeCollectionProposalId: linkedCollectionId || null,
-            activeCollectionProposal: (() => {
-              const saved = reviewApp.collectionProposals.find(
-                (item) => item.id === linkedCollectionId,
-              );
+            activeCollectionProposal: await (async () => {
+              const saved = await loadFull(linkedCollectionId ?? undefined);
               if (!saved) return null;
               const ids = proposalScope(saved);
               return {
@@ -1103,8 +1122,10 @@ export async function createConversationSession(
         async (proposalId, recordIds) => {
           if (unresolvedReclassified)
             throw new Error('The unresolved occurrences were already reclassified this turn.');
-          const saved = reviewApp.collectionProposals.find(
-            (item) => item.id === proposalId && item.status === 'pending',
+          const saved = fullProposal(
+            reviewApp.collectionProposals.find(
+              (item) => item.id === proposalId && item.status === 'pending',
+            ),
           );
           if (!saved) throw new Error('Read an actual pending proposal before reclassification.');
           if (saved.copyState)
@@ -1188,23 +1209,20 @@ export async function createConversationSession(
             pending: reviewApp.collectionProposals
               .filter((item) => item.status === 'pending')
               .slice(0, 20)
-              .map(
-                ({
-                  id,
-                  summary,
-                  projects: proposed,
-                  scopeRecordIds,
-                  assignments,
-                  unresolvedRecordIds,
-                }) => ({
-                  id,
-                  summary: summary.slice(0, 180),
-                  projectNames: proposed.slice(0, 6).map((project) => project.name),
-                  projectCount: proposed.length,
-                  scopedOccurrences:
-                    scopeRecordIds?.length ?? assignments.length + unresolvedRecordIds.length,
-                }),
-              ),
+              .map((item) => ({
+                id: item.id,
+                summary: item.summary.slice(0, 180),
+                projectNames: ('projectNames' in item
+                  ? item.projectNames
+                  : item.projects.slice(0, 6).map((project) => project.name)
+                ).slice(0, 6),
+                projectCount: 'projectCount' in item ? item.projectCount : item.projects.length,
+                scopedOccurrences:
+                  'tabCount' in item
+                    ? item.tabCount
+                    : (item.scopeRecordIds?.length ??
+                      item.assignments.length + item.unresolvedRecordIds.length),
+              })),
             workItems: app.workItems.slice(0, 20).map(({ id, title, status, priority }) => ({
               id,
               title: title.slice(0, 100),
@@ -1465,7 +1483,7 @@ export async function createConversationSession(
             throw new Error(
               `Whole-collection request has only ${recordIds.length} of ${eligibleCount} eligible tab IDs. Use prepare_whole_collection_organization; a list_tabs page is not the whole collection.`,
             );
-          const retained = retainedCollection();
+          const retained = await retainedCollection();
           if (retained) return retained;
           if (!options.onCollectionDraft || collectionPrepared)
             throw new Error('Only one collection/project proposal can be prepared per turn.');
@@ -1746,13 +1764,15 @@ export async function createConversationSession(
               proposalId: preparedCollectionId,
               awaitingOwnerReview: true,
             });
-          const retained = retainedCollection();
+          const retained = await retainedCollection();
           if (retained) return retained;
           if (!options.onCollectionDraft)
             throw new Error('Collection proposal review is unavailable in this assistant view.');
-          const pending = reviewApp.collectionProposals.find(
-            (item) => item.id === linkedCollectionId && item.status === 'pending',
-          );
+          const pendingReference = await loadFull(linkedCollectionId ?? undefined);
+          const pending =
+            pendingReference && pendingReference.status === 'pending'
+              ? pendingReference
+              : undefined;
           if (pending?.copyState)
             throw new Error(
               'The pending proposal has browser copy progress. Review or recover it before regenerating.',

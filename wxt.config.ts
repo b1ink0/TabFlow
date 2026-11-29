@@ -5,6 +5,7 @@ import { applicationIcons } from './src/config/icons';
 
 export default defineConfig({
   srcDir: 'src',
+  outDirTemplate: 'build/{{browser}}-mv{{manifestVersion}}{{modeSuffix}}',
   modules: ['@wxt-dev/module-vue'],
   vite: () => ({
     resolve: { dedupe: ['vue', 'reka-ui'] },

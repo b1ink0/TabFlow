@@ -12,6 +12,7 @@ import {
   PhX as X,
   PhDotsThree as Ellipsis,
   PhPlus as Plus,
+  PhArrowCounterClockwise as RotateCcw,
 } from '@phosphor-icons/vue';
 import UDropdownMenu from '@nuxt/ui/components/DropdownMenu.vue';
 import { useTheme } from '../../ui/theme';
@@ -22,12 +23,17 @@ import type { ComponentExposed } from 'vue-component-type-helpers';
 import UiButton from '../../ui/UiButton.vue';
 import UiSelect from '../../ui/UiSelect.vue';
 import { projectColorStyle } from '../../shared/tabs/category-colors';
+import { workspaceEditBaseline } from '../../shared/workspace/workspace-edits';
+import { useAssignmentDialog } from '../../features/tabs/use-assignment-dialog';
 import UiLoading from '../../ui/UiLoading.vue';
 import UiScrollArea from '../../ui/UiScrollArea.vue';
 import AppDialog from '../../ui/AppDialog.vue';
 import WorkspaceNotifications from '../../features/workspace/WorkspaceNotifications.vue';
 import AppSidebar from '../../features/workspace/AppSidebar.vue';
 import WorkspaceHeader from '../../features/workspace/WorkspaceHeader.vue';
+import SnapshotRestoreDialog from '../../features/history/SnapshotRestoreDialog.vue';
+import ExternalClassificationDialog from '../../features/projects/ExternalClassificationDialog.vue';
+import { useProjectActions } from '../../features/projects/project-actions';
 import { navigation } from '../../features/workspace/navigation';
 const TabsView = defineAsyncComponent({
   loader: () => import('../../features/tabs/TabsView.vue'),
@@ -91,12 +97,30 @@ import { runModelInference } from '../../ai/inference/inference-lane';
 import { migrationProgressSchema, updateProgressSchema } from '../../shared/model';
 const store = useWorkspace(),
   dialog = useDialog();
+const assignment = useAssignmentDialog();
 const props = defineProps<{ surface: 'dashboard' | 'sidepanel' }>();
 const sidePanel = computed(() => props.surface === 'sidepanel');
 const assistantOpen = ref(false),
   assistantMounted = ref(false),
   mobileNav = ref(false),
-  sidebarCollapsed = ref(false);
+  sidebarCollapsed = ref(false),
+  restoreOpen = ref(false);
+const { items: panelProjectItems, external: panelExternal } = useProjectActions(() =>
+  sidePanel.value && store.view === 'projects' ? store.activeProject : undefined,
+);
+const panelMenuItems = computed(() => [
+  { label: 'Refresh workspace', onSelect: () => store.run(store.refresh) },
+  { label: 'Open full page', onSelect: openFullPage },
+  ...(panelProjectItems.value.length
+    ? [{ label: 'Project', children: panelProjectItems.value }]
+    : []),
+  {
+    label: appearance.value === 'light' ? 'Switch to dark mode' : 'Switch to light mode',
+    onSelect: toggleAppearance,
+  },
+  { label: 'Settings', onSelect: () => store.show('settings') },
+  { label: 'Update TabFlow', onSelect: () => store.show('update') },
+]);
 const assistant = ref<{ selectScope: () => void }>();
 const { preference: appearance, toggle: toggleAppearance } = useTheme();
 const pendingScopeSelection = ref(false);
@@ -173,7 +197,7 @@ const organizationRunnerId = 'dashboard-' + crypto.randomUUID();
 let organizationRunnerBusy = false;
 const title = computed(() =>
   sidePanel.value && store.view === 'tabs'
-    ? 'Workspace'
+    ? store.panelProject?.name || 'Workspace'
     : navigation.find((item) => item.id === store.view)?.label || 'Workspace',
 );
 const descriptions: Record<string, string> = {
@@ -458,6 +482,17 @@ async function runOrganizationQueue() {
     organizationRunnerBusy = false;
   }
 }
+let workspaceChangedTimer: ReturnType<typeof setTimeout> | undefined;
+function receiveWorkspaceChanged() {
+  if (document.hidden || dialog.current) return;
+  clearTimeout(workspaceChangedTimer);
+  workspaceChangedTimer = setTimeout(() => {
+    void store.run(async () => {
+      await store.refresh();
+      void runOrganizationQueue();
+    });
+  }, 250);
+}
 function receiveMigration(message: unknown, sender: chrome.runtime.MessageSender) {
   if (
     sender.id !== chrome.runtime.id ||
@@ -467,7 +502,9 @@ function receiveMigration(message: unknown, sender: chrome.runtime.MessageSender
     !('payload' in message)
   )
     return;
-  if (message.type === 'workspaceIntent') {
+  if (message.type === 'workspaceChanged') {
+    receiveWorkspaceChanged();
+  } else if (message.type === 'workspaceIntent') {
     void store.run(() => consumeWorkspaceIntent(message.payload));
   } else if (message.type === 'localDataChanged') {
     const parsed = z
@@ -521,35 +558,137 @@ async function consumeWorkspaceIntent(raw?: unknown) {
 }
 async function consumePanelReveal() {
   if (!sidePanel.value) return;
-  const { id } = await chrome.windows.getCurrent();
-  const key = `workspaceReveal:${id}`;
-  const value = (await chrome.storage.session.get(key))[key];
   const schema = z.object({ tabId: z.number(), at: z.number() });
-  const parsed = schema.safeParse(value);
-  if (!parsed.success || Date.now() - parsed.data.at > 60_000) return;
-  await store.refresh();
-  const record = store.records.find(
-    (item) => item.live && item.tabId === parsed.data.tabId && item.windowId === id,
-  );
-  const latest = schema.safeParse((await chrome.storage.session.get(key))[key]);
-  if (
-    !latest.success ||
-    latest.data.at !== parsed.data.at ||
-    latest.data.tabId !== parsed.data.tabId
-  )
-    return;
-  await chrome.storage.session.remove(key);
+  const stored = await chrome.storage.session.get(null);
+  const reveals = Object.entries(stored)
+    .filter(([key]) => key.startsWith('workspaceReveal:'))
+    .flatMap(([key, value]) => {
+      const parsed = schema.safeParse(value);
+      return parsed.success && Date.now() - parsed.data.at <= 60_000
+        ? [{ key, tabId: parsed.data.tabId, at: parsed.data.at }]
+        : [];
+    })
+    .sort((a, b) => b.at - a.at);
+  const latest = reveals[0];
+  if (!latest) return;
+  const current = schema.safeParse((await chrome.storage.session.get(latest.key))[latest.key]);
+  if (!current.success || current.data.at !== latest.at) return;
+  await Promise.all(reveals.map((entry) => chrome.storage.session.remove(entry.key)));
+  let record = store.records.find((item) => item.live && item.tabId === latest.tabId);
+  if (!record) {
+    await store.refresh();
+    record = store.records.find((item) => item.live && item.tabId === latest.tabId);
+  }
   if (record) store.revealTab(record.id);
   else store.notify('This browser tab is no longer available.', true);
 }
+// Multiple panels may pass the window check in some Chromium builds; the last
+// claimant wins so exactly one panel ever shows the dialog.
+async function claimExclusive(key: string) {
+  const nonce = crypto.randomUUID();
+  await chrome.storage.session.set({ [`${key}:owner`]: nonce });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const owner = (await chrome.storage.session.get(`${key}:owner`))[`${key}:owner`];
+  await chrome.storage.session.remove(`${key}:owner`);
+  return owner === nonce;
+}
+async function consumeForceConfirm() {
+  if (!sidePanel.value) return;
+  const { id } = await chrome.windows.getCurrent();
+  const key = `workspaceForceConfirm:${id}`;
+  const schema = z.object({ tabId: z.number(), at: z.number() });
+  const parsed = schema.safeParse((await chrome.storage.session.get(key))[key]);
+  if (!parsed.success || Date.now() - parsed.data.at > 60_000) return;
+  await chrome.storage.session.remove(key);
+  if (!(await claimExclusive(key))) return;
+  let record = store.records.find((item) => item.live && item.tabId === parsed.data.tabId);
+  if (!record) {
+    await store.refresh();
+    record = store.records.find((item) => item.live && item.tabId === parsed.data.tabId);
+  }
+  if (!record) {
+    store.notify('This browser tab is no longer available.', true);
+    return;
+  }
+  if (record.suspended) {
+    store.notify('This tab is already suspended.');
+    return;
+  }
+  if (record.locked) {
+    store.notify('This tab is protected. Remove protection first.', true);
+    return;
+  }
+  const confirmed = await dialog.ask(
+    'Force suspend this tab?',
+    [],
+    'Unsaved changes and playback may be lost.',
+    'Force suspend',
+  );
+  if (confirmed)
+    await store.apply(
+      [{ type: 'suspend', recordIds: [record.id], force: true }],
+      'Force suspend tab',
+    );
+}
+async function consumeAssignConfirm() {
+  if (!sidePanel.value) return;
+  const { id } = await chrome.windows.getCurrent();
+  const key = `workspaceAssignConfirm:${id}`;
+  const schema = z.object({ tabId: z.number(), at: z.number() });
+  const parsed = schema.safeParse((await chrome.storage.session.get(key))[key]);
+  if (!parsed.success || Date.now() - parsed.data.at > 60_000) return;
+  await chrome.storage.session.remove(key);
+  if (!(await claimExclusive(key))) return;
+  let record = store.records.find((item) => item.live && item.tabId === parsed.data.tabId);
+  if (!record) {
+    await store.refresh();
+    record = store.records.find((item) => item.live && item.tabId === parsed.data.tabId);
+  }
+  if (!record) {
+    store.notify('This browser tab is no longer available.', true);
+    return;
+  }
+  const choice = await assignment.ask(record);
+  if (!choice) return;
+  const projectId = choice.projectId || null;
+  const categoryId = projectId ? choice.categoryId || null : null;
+  if (!store.app) return;
+  const edit = { kind: 'membership' as const, recordId: record.id, projectId, categoryId };
+  await store.run(async () => {
+    await rpc('executeWorkspaceEdit', {
+      kind: 'workspace_edits',
+      summary: 'Assign tab from browser menu',
+      edits: [{ edit, before: workspaceEditBaseline(store.app!, edit) }],
+    });
+    await assignment.addTags([record], choice.tags);
+    await store.refresh();
+  });
+  store.notify('Tab assigned. Browser placement is unchanged.');
+}
 function receivePanelReveal(changes: Record<string, chrome.storage.StorageChange>, area: string) {
+  if (area !== 'session') return;
+  const entries = Object.entries(changes);
   if (
-    area === 'session' &&
-    Object.entries(changes).some(
-      ([key, change]) => key.startsWith('workspaceReveal:') && change.newValue,
+    entries.some(
+      ([key, change]) =>
+        key.startsWith('workspaceReveal:') && !key.endsWith(':owner') && change.newValue,
     )
   )
     void store.run(consumePanelReveal);
+  if (
+    entries.some(
+      ([key, change]) =>
+        key.startsWith('workspaceForceConfirm:') && !key.endsWith(':owner') && change.newValue,
+    )
+  )
+    void store.run(consumeForceConfirm);
+  if (
+    entries.some(
+      ([key, change]) =>
+        key.startsWith('workspaceAssignConfirm:') && !key.endsWith(':owner') && change.newValue,
+    )
+  )
+    void store.run(consumeAssignConfirm);
 }
 function syncRoute() {
   const view = location.hash.slice(1);
@@ -579,25 +718,41 @@ onMounted(() => {
     await store.refresh();
     await consumeWorkspaceIntent();
     await consumePanelReveal();
+    await consumeForceConfirm();
+    await consumeAssignConfirm();
     void runOrganizationQueue();
   });
   window.addEventListener('hashchange', syncRoute);
   document.addEventListener('visibilitychange', refreshVisibleSurface);
   window.addEventListener('focus', refreshVisibleSurface);
 });
+let fallbackRefreshAt = 0;
 useIntervalFn(() => {
   if (document.hidden || dialog.current) return;
   void store.run(async () => {
-    if (store.app?.jobs.some((j) => ['queued', 'running'].includes(j.status)))
+    if (store.app?.jobs.some((j) => ['queued', 'running'].includes(j.status))) {
       await rpc('tick', undefined);
-    await store.refresh();
-    void runOrganizationQueue();
+      await store.refresh();
+      void runOrganizationQueue();
+      return;
+    }
+    if (Date.now() > fallbackRefreshAt) {
+      fallbackRefreshAt = Date.now() + 30000;
+      await store.refresh();
+    }
   });
 }, 5000);
 </script>
 <template>
   <UApp :toaster="{ position: sidePanel ? 'bottom-center' : 'bottom-right', max: 4 }">
     <WorkspaceNotifications />
+    <SnapshotRestoreDialog v-model:open="restoreOpen" />
+    <ExternalClassificationDialog
+      ref="panelExternal"
+      hide-trigger
+      :initial-scope="`project:${store.activeProject?.id || ''}`"
+      label="Classify project externally"
+    />
     <div class="isolate flex h-dvh min-h-0 overflow-hidden bg-canvas">
       <AppSidebar
         :inert="assistantOpen && !wide && store.view !== 'assistant'"
@@ -655,7 +810,7 @@ useIntervalFn(() => {
                     }))
                   "
                   variant="ghost"
-                  class="max-w-sm px-2 text-base font-semibold sm:text-xl"
+                  class="min-w-20 max-w-sm px-2 text-base font-semibold sm:text-xl"
                   aria-label="Choose project"
                   @update:model-value="store.projectFilter = $event"
                 />
@@ -681,6 +836,15 @@ useIntervalFn(() => {
                 ></UiButton
               >
               <UiButton
+                v-if="!sidePanel && (store.view === 'tabs' || store.view === 'timeline')"
+                size="small"
+                variant="ghost"
+                @click="restoreOpen = true"
+                ><RotateCcw class="size-3.5" /><span class="hidden sm:inline"
+                  >Restore</span
+                ></UiButton
+              >
+              <UiButton
                 v-if="store.view === 'timeline'"
                 size="small"
                 :disabled="store.backupBusy"
@@ -688,7 +852,7 @@ useIntervalFn(() => {
                 ><Download class="size-3.5" />Export</UiButton
               >
               <ProjectActions
-                v-if="store.view === 'projects' && store.activeProject"
+                v-if="!sidePanel && store.view === 'projects' && store.activeProject"
                 :project="store.activeProject"
                 label="Project options"
               />
@@ -715,16 +879,7 @@ useIntervalFn(() => {
               >
               <UDropdownMenu
                 v-if="sidePanel"
-                :items="[
-                  { label: 'Refresh workspace', onSelect: () => store.run(store.refresh) },
-                  { label: 'Open full page', onSelect: openFullPage },
-                  {
-                    label: appearance === 'light' ? 'Switch to dark mode' : 'Switch to light mode',
-                    onSelect: toggleAppearance,
-                  },
-                  { label: 'Settings', onSelect: () => store.show('settings') },
-                  { label: 'Update TabFlow', onSelect: () => store.show('update') },
-                ]"
+                :items="panelMenuItems"
                 :ui="{ content: 'bg-overlay' }"
                 ><UiButton
                   size="small"
@@ -819,6 +974,7 @@ useIntervalFn(() => {
               compact
               footer
               @create-project="store.run(addProject)"
+              @restore="restoreOpen = true"
             />
           </div>
         </template>

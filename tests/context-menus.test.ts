@@ -115,6 +115,30 @@ describe('native workspace menus', () => {
     );
     expect(openDashboard).not.toHaveBeenCalled();
   });
+  it('queues a side-panel force-suspend confirmation for the clicked tab', async () => {
+    const openDashboard = vi.fn(async () => 99);
+    await nativeContextMenus(openDashboard, vi.fn())();
+    click({ menuItemId: 'tabflow-tab-force', editable: false }, tab);
+    expect(openSidePanel).toHaveBeenCalledWith({ windowId: 1 });
+    await vi.waitFor(() =>
+      expect(setSession).toHaveBeenCalledWith({
+        'workspaceForceConfirm:1': { tabId: 10, at: expect.any(Number) },
+      }),
+    );
+    expect(openDashboard).not.toHaveBeenCalled();
+  });
+  it('queues a searchable side-panel assignment for the clicked tab', async () => {
+    const openDashboard = vi.fn(async () => 99);
+    await nativeContextMenus(openDashboard, vi.fn())();
+    click({ menuItemId: 'tabflow-tab-manage', editable: false }, tab);
+    expect(openSidePanel).toHaveBeenCalledWith({ windowId: 1 });
+    await vi.waitFor(() =>
+      expect(setSession).toHaveBeenCalledWith({
+        'workspaceAssignConfirm:1': { tabId: 10, at: expect.any(Number) },
+      }),
+    );
+    expect(openDashboard).not.toHaveBeenCalled();
+  });
   it('retains page/link/action menus when the browser does not support tab-strip contexts', async () => {
     tabContext = false;
     await nativeContextMenus(
@@ -127,7 +151,9 @@ describe('native workspace menus', () => {
     expect(create.mock.calls.some(([properties]) => properties.id === 'tabflow-tab-reveal')).toBe(
       false,
     );
-    expect(setLocal).toHaveBeenCalledWith({ nativeContextMenuSupport: { tabStrip: false } });
+    expect(setLocal).toHaveBeenCalledWith({
+      nativeContextMenuSupport: { pageStrip: true, tabStrip: false },
+    });
   });
   it('uses the clicked occurrence for journaled assignments and only attaches context for assistant actions', async () => {
     const open = vi.fn(async () => 99),

@@ -9,7 +9,12 @@ import {
   generatePlan,
 } from '../src/ai/workflows/generation';
 import { DEFAULTS, newRecord } from '../src/shared/model';
-import type { AppState, CollectionDraft, CollectionProposal } from '../src/shared/types';
+import type {
+  AppState,
+  CollectionDraft,
+  CollectionProposal,
+  ProposalReviewAppState,
+} from '../src/shared/types';
 import type { AssistantToolEvent } from '../src/shared/assistant/assistant';
 import { assistantMessageSchema } from '../src/shared/assistant/assistant';
 import { analyzeTags } from '../src/ai/workflows/tagging';
@@ -369,7 +374,7 @@ describe.skipIf(!endpoint || !model)('real provider with synthetic workspace', (
     'continues an interrupted organization request using its saved proposal',
     async () =>
       measured('resume-saved-collection', async () => {
-        const app = fixture();
+        const app: ProposalReviewAppState = fixture();
         const saved: CollectionProposal = {
           id: 'proposal-retry',
           createdAt: 1,
@@ -480,7 +485,7 @@ describe.skipIf(!endpoint || !model)('real provider with synthetic workspace', (
     'discovers taxonomy and classifies every eligible occurrence with separate chat roles',
     async () =>
       measured('collection', async () => {
-        const app = fixture();
+        const app: ProposalReviewAppState = fixture();
         const original = JSON.stringify(app);
         const draft = await generateCollectionDraft(app, {
           instruction:
@@ -523,7 +528,7 @@ describe.skipIf(!endpoint || !model)('real provider with synthetic workspace', (
     'prepares and refines a saved collection through chat',
     async () =>
       measured('chat-collection-refinement', async () => {
-        const app = fixture();
+        const app: ProposalReviewAppState = fixture();
         const saved: CollectionProposal[] = [];
         const persist = async (draft: CollectionDraft) => {
           const proposal: CollectionProposal = {

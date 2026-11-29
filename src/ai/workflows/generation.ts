@@ -45,6 +45,7 @@ import type {
   ActionAnalysis,
   CollectionProposal,
   OrganizationDraft,
+  ProposalReviewAppState,
   Plan,
   PlanAction,
   Project,
@@ -52,7 +53,7 @@ import type {
 } from '../../shared/types';
 
 async function actionProgress(
-  app: AppState,
+  app: ProposalReviewAppState,
   records: TabRecord[],
   instruction: string,
   options: GenerationOptions,
@@ -116,7 +117,7 @@ async function saveActionProgress(
   return options.actionCheckpoint ? options.actionCheckpoint.save(next) : next;
 }
 class ModelOutputLimitError extends Error {}
-const collectionBatchAttempts = (app: AppState) => app.settings.aiMaxAttempts || 6;
+const collectionBatchAttempts = (app: ProposalReviewAppState) => app.settings.aiMaxAttempts || 6;
 const batchFailureAdvice = (checkpointed: boolean): string =>
   checkpointed
     ? 'Completed batches were saved. Retry the failed batch.'
@@ -133,7 +134,7 @@ export function throwModelFailure(error: unknown): never {
   throw error;
 }
 function prioritizeFailedBatch(
-  app: AppState,
+  app: ProposalReviewAppState,
   records: TabRecord[],
   size: number,
   failedIds: string[] | undefined,
@@ -240,7 +241,7 @@ const collectionBatchSchema = z.object({
 });
 
 export async function generateOrganizationDraft(
-  app: AppState,
+  app: ProposalReviewAppState,
   project: Project,
   inputRecords: TabRecord[],
   options: Pick<
@@ -268,7 +269,7 @@ export async function generateOrganizationDraft(
   throw new Error('Tabs kept changing during analysis. Saved batches remain available to resume.');
 }
 async function generateOrganizationDraftPass(
-  app: AppState,
+  app: ProposalReviewAppState,
   project: Project,
   inputRecords: TabRecord[],
   options: Pick<
@@ -669,7 +670,7 @@ function requireCurrentClassification(checkpoint?: CollectionAnalysis) {
     );
 }
 async function reconcileTaxonomy(
-  app: AppState,
+  app: ProposalReviewAppState,
   sources: CollectionDraft['projects'],
   options: CollectionDraftOptions,
   initial: CollectionAnalysis['taxonomyProgress'],
@@ -879,7 +880,7 @@ async function reconcileTaxonomy(
   return progress.projects;
 }
 export async function generateCollectionDraft(
-  app: AppState,
+  app: ProposalReviewAppState,
   options: CollectionDraftOptions = {},
 ): Promise<CollectionDraft> {
   let currentApp = app;
@@ -904,7 +905,7 @@ export async function generateCollectionDraft(
   throw new Error('Tabs kept changing during analysis. Saved batches remain available to resume.');
 }
 async function generateCollectionDraftPass(
-  app: AppState,
+  app: ProposalReviewAppState,
   options: CollectionDraftOptions,
 ): Promise<CollectionDraft> {
   const ownerRecords = new Set(
@@ -1357,7 +1358,7 @@ async function generateCollectionDraftPass(
   };
 }
 export async function reclassifyUnresolvedCollection(
-  app: AppState,
+  app: ProposalReviewAppState,
   proposal: CollectionProposal,
   options: Pick<GenerationOptions, 'signal' | 'onProgress' | 'onReceipt'> & {
     instruction: string;
@@ -1449,7 +1450,7 @@ export async function reclassifyUnresolvedCollection(
   };
 }
 async function classifyCollectionChoices(
-  app: AppState,
+  app: ProposalReviewAppState,
   records: TabRecord[],
   projects: CollectionDraft['projects'],
   options: Pick<GenerationOptions, 'signal' | 'onProgress' | 'onReceipt'> & {
@@ -2038,7 +2039,7 @@ async function classifyCollectionChoices(
   return { ...tagged, unresolvedRecordIds: [...unresolved] };
 }
 export async function generateDailyFocus(
-  app: AppState,
+  app: ProposalReviewAppState,
   options: Pick<GenerationOptions, 'signal'> & {
     calendarEvents?: CalendarEvent[];
   } = {},
@@ -2121,7 +2122,7 @@ export async function generateDailyFocus(
   return parsed;
 }
 export async function generatePlan(
-  app: AppState,
+  app: ProposalReviewAppState,
   records: TabRecord[],
   instruction: string,
   options: GenerationOptions = {},
@@ -2323,7 +2324,7 @@ export async function generatePlan(
   return plan;
 }
 async function classify(
-  app: AppState,
+  app: ProposalReviewAppState,
   records: TabRecord[],
   instruction: string,
   options: GenerationOptions,

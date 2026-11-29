@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const build = join(root, '.output', 'chrome-mv3');
+const build = join(root, '.output', 'build', 'chrome-mv3');
 const output = join(root, `TabFlow-${version}.zip`);
 execFileSync(process.execPath, [join(root, 'node_modules/wxt/bin/wxt.mjs'), 'build'], {
   cwd: root,

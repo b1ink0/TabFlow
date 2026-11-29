@@ -243,6 +243,30 @@ export interface CollectionProposal {
   unresolvedRecordIds: string[];
   ownerAssignedRecordIds?: string[];
 }
+/** Review-scoped state: summaries ship with the workspace, full drafts load on demand. */
+export type ProposalReviewAppState = Omit<AppState, 'collectionProposals'> & {
+  collectionProposals: Array<CollectionProposal | CollectionProposalSummary>;
+};
+/** Slim workspace payload for a saved collection proposal. */
+export interface CollectionProposalSummary {
+  id: string;
+  name: string | null;
+  summary: string;
+  status: CollectionProposal['status'];
+  createdAt: number;
+  assignedCount: number;
+  unresolvedCount: number;
+  tabCount: number;
+  projectCount: number;
+  projectNames: string[];
+  copyState?: {
+    windows: number;
+    created: number;
+    total: number;
+    undoStarted: boolean;
+    errors: string[];
+  };
+}
 export type CollectionDraft = Pick<
   CollectionProposal,
   'summary' | 'projects' | 'assignments' | 'unresolvedRecordIds' | 'tagReview'
@@ -538,7 +562,7 @@ export interface AppState {
   categories: Category[];
   memberships: Membership[];
   proposals: OrganizationProposal[];
-  collectionProposals: CollectionProposal[];
+  collectionProposals: CollectionProposalSummary[];
   organizationJobs: OrganizationJob[];
   windows: WindowInfo[];
   groups: chrome.tabGroups.TabGroup[];

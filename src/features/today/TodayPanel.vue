@@ -61,7 +61,7 @@ function tabContext(id: string) {
     store.app?.categories.find((category) => category.id === membership?.categoryId)?.name,
   ]
     .filter(Boolean)
-    .join(' · ');
+    .join(' / ');
 }
 function domain(url: string) {
   try {
@@ -318,7 +318,7 @@ function fetchedTime(timestamp: number) {
 </script>
 
 <template>
-  <div class="flex min-w-0 max-w-5xl flex-col gap-6">
+  <div class="flex min-w-0 max-w-5xl flex-col gap-4 pt-3">
     <section class="flex flex-col gap-3">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-col gap-1">
@@ -335,10 +335,14 @@ function fetchedTime(timestamp: number) {
         />
       </div>
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <p class="text-[13px] text-secondary">
-          {{ openItems.length }} {{ openItems.length === 1 ? 'next action' : 'next actions' }} ·
-          {{ dueToday }} due or overdue · {{ scopedRecords.length }} open tabs
-        </p>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-secondary">
+          <span
+            >{{ openItems.length }}
+            {{ openItems.length === 1 ? 'next action' : 'next actions' }}</span
+          >
+          <span>{{ dueToday }} due or overdue</span>
+          <span>{{ scopedRecords.length }} open tabs</span>
+        </div>
         <div class="flex items-center gap-2">
           <UiButton
             size="small"
@@ -380,7 +384,75 @@ function fetchedTime(timestamp: number) {
       </article>
     </section>
 
-    <UiDisclosure v-if="captureOpen" v-model:open="captureOpen" label="Capture work">
+    <section class="flex flex-col gap-1" aria-label="Open work">
+      <div class="flex flex-wrap items-center gap-3 pb-2">
+        <h2 class="min-w-0 flex-1 text-sm font-semibold">Next actions</h2>
+        <UiSearchInput
+          v-model="workSearch"
+          label="Search next actions"
+          placeholder="Find an action…"
+          class="w-56 max-w-full"
+        /><UiSelect
+          v-model="workStatus"
+          :options="[
+            { label: 'All active statuses', value: '' },
+            ...statusOptions.filter((option) => option.value !== 'done'),
+          ]"
+          class="w-52 max-w-full"
+          aria-label="Filter next actions"
+        />
+      </div>
+      <article
+        v-for="item in visibleItems"
+        :key="item.id"
+        class="flex flex-wrap items-center gap-3 border-b border-line py-3"
+      >
+        <div class="flex min-w-52 flex-1 flex-col gap-1">
+          <h3 class="text-[13px] font-medium">{{ item.title }}</h3>
+          <ProvenanceLabel :provenance="item.provenance" />
+          <p v-if="item.notes" class="text-xs leading-5 text-muted">{{ item.notes }}</p>
+          <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
+            <span v-if="item.areaId">{{
+              areas.find((area) => area.id === item.areaId)?.name
+            }}</span>
+            <span v-if="item.projectId">{{
+              projects.find((project) => project.id === item.projectId)?.name
+            }}</span>
+            <button
+              v-if="item.recordId"
+              class="truncate text-accent hover:underline"
+              :title="item.url || undefined"
+              @click.prevent="store.run(() => rpc('focus', { id: item.recordId! }))"
+            >
+              {{ records.find((record) => record.id === item.recordId)?.title || 'Linked tab' }}
+            </button>
+            <span v-if="item.dueAt !== null">{{ formatDue(item.dueAt) }}</span>
+          </div>
+        </div>
+        <span v-if="item.priority !== 'normal'" class="text-xs capitalize text-muted">{{
+          item.priority
+        }}</span>
+        <UiSelect
+          :model-value="item.status"
+          :options="statusOptions"
+          class="w-36"
+          aria-label="Work item status"
+          @update:model-value="(status) => updateStatus(item, status)"
+        />
+      </article>
+      <EmptyState
+        v-if="!visibleItems.length"
+        :title="openItems.length ? 'No matching actions' : 'Give this day a next step'"
+        :description="
+          openItems.length
+            ? 'Change the search or status filter to see your saved actions.'
+            : 'Add an action and optionally link it to a project or tab.'
+        "
+        ><UiButton size="small" @click="captureOpen = true">Add next action</UiButton></EmptyState
+      >
+    </section>
+
+    <UiDisclosure v-model:open="captureOpen" label="Capture work">
       <div class="flex flex-col gap-5 px-3 pb-5">
         <section class="flex flex-col gap-3">
           <h3 class="text-sm font-semibold">Contexts</h3>
@@ -463,74 +535,6 @@ function fetchedTime(timestamp: number) {
       </div>
     </UiDisclosure>
 
-    <section class="flex flex-col gap-1" aria-label="Open work">
-      <div class="flex flex-wrap items-center gap-3 pb-2">
-        <h2 class="min-w-0 flex-1 text-sm font-semibold">Next actions</h2>
-        <UiSearchInput
-          v-model="workSearch"
-          label="Search next actions"
-          placeholder="Find an action…"
-          class="w-56 max-w-full"
-        /><UiSelect
-          v-model="workStatus"
-          :options="[
-            { label: 'All active statuses', value: '' },
-            ...statusOptions.filter((option) => option.value !== 'done'),
-          ]"
-          class="w-44"
-          aria-label="Filter next actions"
-        />
-      </div>
-      <article
-        v-for="item in visibleItems"
-        :key="item.id"
-        class="flex flex-wrap items-center gap-3 border-b border-line py-3"
-      >
-        <div class="flex min-w-52 flex-1 flex-col gap-1">
-          <h3 class="text-[13px] font-medium">{{ item.title }}</h3>
-          <ProvenanceLabel :provenance="item.provenance" />
-          <p v-if="item.notes" class="text-xs leading-5 text-muted">{{ item.notes }}</p>
-          <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
-            <span v-if="item.areaId">{{
-              areas.find((area) => area.id === item.areaId)?.name
-            }}</span>
-            <span v-if="item.projectId">{{
-              projects.find((project) => project.id === item.projectId)?.name
-            }}</span>
-            <button
-              v-if="item.recordId"
-              class="truncate text-accent hover:underline"
-              :title="item.url || undefined"
-              @click.prevent="store.run(() => rpc('focus', { id: item.recordId! }))"
-            >
-              {{ records.find((record) => record.id === item.recordId)?.title || 'Linked tab' }}
-            </button>
-            <span v-if="item.dueAt !== null">{{ formatDue(item.dueAt) }}</span>
-          </div>
-        </div>
-        <span v-if="item.priority !== 'normal'" class="text-xs capitalize text-muted">{{
-          item.priority
-        }}</span>
-        <UiSelect
-          :model-value="item.status"
-          :options="statusOptions"
-          class="w-36"
-          aria-label="Work item status"
-          @update:model-value="(status) => updateStatus(item, status)"
-        />
-      </article>
-      <EmptyState
-        v-if="!visibleItems.length"
-        :title="openItems.length ? 'No matching actions' : 'Give this day a next step'"
-        :description="
-          openItems.length
-            ? 'Change the search or status filter to see your saved actions.'
-            : 'Add an action and optionally link it to a project or tab.'
-        "
-        ><UiButton size="small" @click="captureOpen = true">Capture work</UiButton></EmptyState
-      >
-    </section>
-
     <section class="flex flex-col gap-2" aria-label="Continue browsing">
       <div class="flex items-center justify-between gap-2">
         <h2 class="text-sm font-semibold">Continue browsing</h2>
@@ -545,9 +549,12 @@ function fetchedTime(timestamp: number) {
       >
         <span class="flex min-w-0 flex-1 flex-col gap-1"
           ><span class="truncate text-[13px] font-medium">{{ record.title }}</span
-          ><span class="truncate text-xs text-muted"
-            >{{ tabContext(record.id) ? `${tabContext(record.id)} · ` : '' }}{{ domain(record.url)
-            }}<template v-if="record.tags.length"> · {{ record.tags.join(' · ') }}</template></span
+          ><span class="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted"
+            ><span v-if="tabContext(record.id)" class="truncate">{{ tabContext(record.id) }}</span
+            ><span class="truncate">{{ domain(record.url) }}</span
+            ><span v-if="record.tags.length" class="truncate">{{
+              record.tags.join(', ')
+            }}</span></span
           ></span
         ><span class="text-xs text-muted">{{ record.suspended ? 'Sleeping' : 'Open' }}</span>
       </button>
@@ -590,9 +597,13 @@ function fetchedTime(timestamp: number) {
           >
             Disconnect
           </UiButton>
-          <span v-if="store.calendarFetchedAt" class="text-xs text-muted">
-            {{ store.calendarEvents.length }} events · fetched
-            {{ fetchedTime(store.calendarFetchedAt) }} · titles go to your model only when planning
+          <span
+            v-if="store.calendarFetchedAt"
+            class="flex flex-wrap items-center gap-x-3 text-xs text-muted"
+          >
+            <span>{{ store.calendarEvents.length }} events</span>
+            <span>updated {{ fetchedTime(store.calendarFetchedAt) }}</span>
+            <span>Titles go to your model only when planning.</span>
           </span>
           <span v-else class="text-xs text-muted"
             >Optional, read-only schedule access. Nothing syncs in the background.</span

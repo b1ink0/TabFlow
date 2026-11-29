@@ -5,7 +5,14 @@ export interface DialogField {
   label: string;
   value?: string;
   options?: Array<{ label: string; value: string; color?: string }>;
-  create?: (name: string) => Promise<{ label: string; value: string }>;
+  create?: (
+    name: string,
+    values: Record<string, string>,
+  ) => Promise<{ label: string; value: string }>;
+  optionsFor?: (
+    values: Record<string, string>,
+  ) => Array<{ label: string; value: string; color?: string }>;
+  dependsOn?: string;
   tagOptions?: string[];
   color?: boolean;
 }
@@ -34,7 +41,7 @@ export const useDialog = defineStore('dialog', () => {
       description,
       fields,
       values: Object.fromEntries(
-        fields.map((f) => [f.name, f.value || f.options?.[0]?.value || '']),
+        fields.map((f) => [f.name, f.value ?? f.options?.[0]?.value ?? '']),
       ),
       confirmLabel,
     };
@@ -52,18 +59,24 @@ export const useDialog = defineStore('dialog', () => {
     creating.value = true;
     error.value = '';
     try {
-      const option = await field.create(name);
+      const option = await field.create(name, current.value.values);
       if (!field.options?.some((entry) => entry.value === option.value))
         field.options?.push(option);
-      current.value.values[field.name] = option.value;
+      updateField(field, option.value);
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : String(cause);
     } finally {
       creating.value = false;
     }
   }
+  function updateField(field: DialogField, value: string) {
+    if (!current.value) return;
+    current.value.values[field.name] = value;
+    for (const dependent of current.value.fields)
+      if (dependent.dependsOn === field.name) current.value.values[dependent.name] = '';
+  }
   function protectFocus(event: Event) {
     if (current.value) event.preventDefault();
   }
-  return { current, ask, close, creating, error, createOption, protectFocus };
+  return { current, ask, close, creating, error, createOption, updateField, protectFocus };
 });

@@ -1027,6 +1027,26 @@ describe('coordinator integration', () => {
     tabs.get(11)!.mutedInfo = { muted: true };
     await expect(engine.redoOperation(redone.id)).rejects.toThrow('later browser change');
   });
+  it('creates a tab in an empty category and retains its membership after navigation', async () => {
+    const project = await engine.project({ name: 'New project' });
+    const category = await engine.saveCategory({ projectId: project.id, name: 'Empty category' });
+    await engine.createProjectTab({ projectId: project.id, categoryId: category.id });
+    const blank = (await engine.state()).records.find((record) => record.nativeNewTab)!;
+    expect(blank).toBeDefined();
+    expect(await database.memberships.get(blank.id)).toMatchObject({
+      projectId: project.id,
+      categoryId: category.id,
+    });
+    tabs.get(blank.tabId!)!.url = 'https://example.test/new-page';
+    await engine.reconcile();
+    expect(await database.memberships.get(blank.id)).toMatchObject({
+      projectId: project.id,
+      categoryId: category.id,
+    });
+    await expect(
+      engine.createProjectTab({ projectId: project.id, categoryId: 'missing' }),
+    ).rejects.toThrow();
+  });
   it('duplicates as an independent occurrence and retains a changed duplicate on Undo', async () => {
     const app = await engine.state();
     const record = app.records.find((item) => item.tabId === 11)!;
@@ -4227,7 +4247,7 @@ describe('coordinator integration', () => {
       result.memberships.filter((membership) => membership.source === 'accepted-ai'),
     ).toHaveLength(3);
     expect(moves).toHaveLength(0);
-    const accepted = result.collectionProposals.find((item) => item.id === proposal.id)!;
+    const accepted = (await database.collectionProposals.get(proposal.id))!;
     const actions = nativeGroupActions(accepted, result);
     expect(actions).toHaveLength(2);
     expect(actions.map((action) => action.windowId).sort()).toEqual([1, 2]);
@@ -5129,6 +5149,19 @@ describe('coordinator integration', () => {
     });
     expect(result.results[0]?.outcomes?.[0]?.skipped).toContain('Unsaved');
     expect(tabs.get(11)?.url).toBe('https://example.com/one');
+  });
+  it('force suspend reconciles a stale record and suspends the live page', async () => {
+    const target = (await engine.state()).records.find((record) => record.tabId === 11)!;
+    tabs.get(11)!.url = 'https://example.com/edited';
+    const result = await engine.applyPlan({
+      summary: 'Force sleep',
+      actions: [{ type: 'suspend', recordIds: [target.id], force: true }],
+    });
+    expect(result.results[0]?.ok).toBe(true);
+    const updated = (await engine.state()).records.find((record) => record.id === target.id)!;
+    expect(updated.url).toBe('https://example.com/edited');
+    expect(updated.suspended).toBe(true);
+    expect(tabs.get(11)?.url).toContain('/suspended.html');
   });
   it('rejects stale plans after navigation', async () => {
     const r = (await engine.state()).records.find((r) => r.tabId === 11)!;
