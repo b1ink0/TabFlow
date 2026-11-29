@@ -50,7 +50,7 @@ bun run screenshots
 
 The capture uses the production UI with fictional projects and locally rendered icons. It blocks external page and model requests. Framing assets live in `scripts/docs` and are not bundled with the extension. The gallery includes light and dark images with rounded corners.
 
-The overview uses saved captures of the Vue documentation. To refresh those reference images, run `node scripts/docs/capture-vue-reference.mjs` with internet access before generating the gallery. Keep the Vue attribution in the README.
+The overview background uses the [Vue documentation](https://vuejs.org/guide/introduction.html) by Vue contributors under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The capture hides third-party images and promotions and blurs the page. To refresh the reference images, run `node scripts/docs/capture-vue-reference.mjs` with internet access before generating the gallery.
 
 Playwright's installed Chromium is the default. `TABFLOW_CHROMIUM_PATH` optionally selects another executable. `TABFLOW_CHROMIUM_CHANNEL` selects a UI-test channel. Native extension tests require a full extension-capable Chromium build. Inspect the final images before publication.
 

@@ -18,8 +18,6 @@ TabFlow is a Manifest V3 extension for Chromium-based browsers. Manage large tab
   <img alt="TabFlow sidebar with projects, categories and nested references" src="docs/images/overview-light.png">
 </picture>
 
-Overview background: [Vue documentation](https://vuejs.org/guide/introduction.html) by Vue contributors, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Third-party images and promotional content are hidden.
-
 ## Features
 
 - **Project workspaces.** Organize tabs into projects and categories independently of browser windows and native groups.

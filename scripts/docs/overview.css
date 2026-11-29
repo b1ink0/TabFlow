@@ -57,6 +57,7 @@ body[data-theme='light'] {
   display: block;
   width: 1200px;
   height: 890px;
+  filter: blur(4px);
 }
 .sidebar {
   width: 440px;
