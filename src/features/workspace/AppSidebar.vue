@@ -15,7 +15,7 @@ import { useWorkspace } from '../../stores/workspace';
 import { projectColorStyle } from '../../shared/tabs/category-colors';
 import { cn } from '../../shared/utils/cn';
 import { useReorderGesture, droppedOrder } from './useReorderGesture';
-defineProps<{ collapsed?: boolean }>();
+defineProps<{ collapsed?: boolean; fill?: boolean }>();
 const emit = defineEmits<{ createProject: []; navigate: []; toggle: [] }>();
 const store = useWorkspace();
 const reorderGesture = useReorderGesture();
@@ -40,7 +40,7 @@ function navigate(id: string) {
     :class="
       cn(
         'flex h-full shrink-0 flex-col gap-6 bg-sidebar px-3 py-4 transition-[width] duration-180',
-        collapsed ? 'w-16' : 'w-56',
+        fill ? 'w-full' : collapsed ? 'w-16' : 'w-56',
       )
     "
   >
@@ -53,7 +53,7 @@ function navigate(id: string) {
     </div>
     <UiScrollArea
       class="min-h-0 flex-1"
-      content-class="flex flex-col gap-6 pr-1.5"
+      :content-class="cn('flex flex-col gap-6', !fill && 'pr-1.5')"
       label="Application navigation"
     >
       <nav

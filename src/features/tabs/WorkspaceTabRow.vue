@@ -1,17 +1,16 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import {
-  PhDotsThree as Ellipsis,
+  PhX as Close,
   PhLockKey as LockKeyhole,
   PhMoon as Moon,
   PhPushPin as Pin,
   PhSpeakerHigh as Volume2,
   PhSpeakerSlash as VolumeX,
 } from '@phosphor-icons/vue';
-import UContextMenu from '@nuxt/ui/components/ContextMenu.vue';
+import UContextMenu, { type ContextMenuItem } from '@nuxt/ui/components/ContextMenu.vue';
 import { useTabCommands, useTabContext } from './tab-commands';
 import { toRef } from 'vue';
-import UDropdownMenu from '@nuxt/ui/components/DropdownMenu.vue';
 import UiTabHoverCard from '../../ui/UiTabHoverCard.vue';
 import UiButton from '../../ui/UiButton.vue';
 import UiBranchToggle from '../../ui/UiBranchToggle.vue';
@@ -28,6 +27,7 @@ const props = defineProps<{
   currentWindowId?: number;
   selecting?: boolean;
   selected?: boolean;
+  selectionActions?: ContextMenuItem[];
   draggable?: boolean;
   treeDepth?: number;
   childCount?: number;
@@ -164,8 +164,8 @@ const secondaryActions = computed(() => [
     onSelect: () => emit('native', props.record, command),
   })),
 ]);
-const { contextGeneration, onContext, contextOpen, menuOpen } = useTabContext();
-const browserActions = useTabCommands(toRef(props, 'record'));
+const { contextGeneration, onContext, contextOpen } = useTabContext();
+const { actions: browserActions, close } = useTabCommands(toRef(props, 'record'));
 const actions = computed(() => [
   { label: 'Ask assistant', onSelect: () => store.askAssistant([props.record.id]) },
   ...browserActions.value.slice(0, 3),
@@ -187,6 +187,11 @@ const actions = computed(() => [
   },
   ...browserActions.value.slice(3),
 ]);
+const contextActions = computed(() =>
+  props.selected && props.selectionActions?.length
+    ? [...props.selectionActions, { label: 'This tab', children: actions.value }]
+    : actions.value,
+);
 </script>
 
 <template>
@@ -196,7 +201,7 @@ const actions = computed(() => [
     :class="
       cn(
         'group relative flex min-w-0 items-center gap-2 rounded-md px-2 hover:bg-hover',
-        selected && 'bg-selected',
+        selected && 'rounded-md bg-selected',
         record.active && record.windowId === currentWindowId && 'ring-1 ring-line bg-raised',
       )
     "
@@ -207,7 +212,7 @@ const actions = computed(() => [
     <UContextMenu
       :key="contextGeneration"
       v-model:open="contextOpen"
-      :items="actions"
+      :items="contextActions"
       :modal="false"
       :content="{ onCloseAutoFocus: dialog.protectFocus }"
     >
@@ -241,7 +246,7 @@ const actions = computed(() => [
             :fallback="browserApi.runtime.getURL('icons/16.png')"
           />
           <UiTabHoverCard
-            :disabled="store.draggingTabs || contextOpen || menuOpen"
+            :disabled="store.searching || store.draggingTabs || contextOpen"
             :title="record.title"
             :url="record.url"
             :note="record.note"
@@ -249,6 +254,7 @@ const actions = computed(() => [
             :details="
               [
                 record.suspended ? 'Sleeping' : 'Awake',
+                record.windowId !== currentWindowId ? 'Tab is in another browser window' : '',
                 record.locked ? 'Protected' : '',
                 record.pinned ? 'Pinned' : '',
                 membership?.source === 'owner'
@@ -293,10 +299,7 @@ const actions = computed(() => [
                 }}</span>
                 <span class="flex min-w-0 items-center gap-1 text-xs text-muted"
                   ><span class="truncate">{{ domain }}</span
-                  ><span
-                    v-if="record.windowId !== currentWindowId"
-                    class="shrink-0"
-                    title="Tab is in another browser window"
+                  ><span v-if="record.windowId !== currentWindowId" class="shrink-0"
                     >· other window</span
                   ></span
                 >
@@ -304,35 +307,41 @@ const actions = computed(() => [
             </button></UiTabHoverCard
           >
         </div>
-        <Pin v-if="record.pinned" class="size-3 shrink-0 text-muted" aria-label="Pinned tab" />
-        <VolumeX v-if="record.muted" class="size-3.5 shrink-0 text-muted" aria-label="Muted tab" />
-        <Volume2
-          v-else-if="record.audible"
-          class="size-3.5 shrink-0 text-muted"
-          aria-label="Playing audio"
-        />
-        <Moon
-          v-if="record.suspended"
-          class="size-3.5 shrink-0 text-muted"
-          aria-label="Sleeping tab"
-        />
-        <LockKeyhole
-          v-if="record.locked"
-          class="size-3.5 shrink-0 text-muted"
-          aria-label="Protected tab"
-        />
-        <UDropdownMenu
-          v-model:open="menuOpen"
-          :items="actions"
-          :content="{ onCloseAutoFocus: dialog.protectFocus }"
-          ><UiButton
-            size="small"
-            variant="ghost"
-            :aria-label="`Actions for ${record.title}`"
-            :title="`Actions for ${record.title}`"
-            class="absolute right-1 top-1/2 -translate-y-1/2 bg-overlay opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
-            ><Ellipsis class="size-4" /></UiButton
-        ></UDropdownMenu>
+        <span data-tab-status class="flex min-w-5 shrink-0 items-center justify-end gap-2 pe-0.5">
+          <Pin v-if="record.pinned" class="size-3 shrink-0 text-muted" aria-label="Pinned tab" />
+          <VolumeX
+            v-if="record.muted"
+            class="size-3.5 shrink-0 text-muted"
+            aria-label="Muted tab"
+          />
+          <Volume2
+            v-else-if="record.audible"
+            class="size-3.5 shrink-0 text-muted"
+            aria-label="Playing audio"
+          />
+          <Moon
+            v-if="record.suspended"
+            class="size-4 shrink-0 text-muted"
+            aria-label="Sleeping tab"
+          />
+          <LockKeyhole
+            v-if="record.locked"
+            class="size-3.5 shrink-0 text-muted"
+            aria-label="Protected tab"
+          />
+        </span>
+        <UiButton
+          v-if="!record.locked && !store.draggingTabs"
+          data-tab-close
+          size="small"
+          square
+          variant="ghost"
+          :aria-label="`Close ${record.title || 'tab'}`"
+          title="Close tab"
+          class="absolute right-0.5 top-1/2 size-8 min-h-8 max-sm:size-8 max-sm:min-h-8 -translate-y-1/2 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto"
+          @click.stop="store.run(close)"
+          ><Close class="size-4"
+        /></UiButton>
       </div>
     </UContextMenu>
   </div>

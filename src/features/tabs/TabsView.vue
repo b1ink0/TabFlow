@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiSearchOverlay from '../../ui/UiSearchOverlay.vue';
 import { computed, ref } from 'vue';
 import UDropdownMenu from '@nuxt/ui/components/DropdownMenu.vue';
 import { PhX as X, PhDotsThree as Ellipsis } from '@phosphor-icons/vue';
@@ -13,12 +14,19 @@ import TabFilterControls from './TabFilterControls.vue';
 import { useWorkspace } from '../../stores/workspace';
 import { useDialog } from '../../stores/dialog';
 import { rpc } from '../../shared/rpc';
+import { useAssignmentDialog } from './use-assignment-dialog';
 import { COLORS } from '../../shared/model';
 const store = useWorkspace(),
   dialog = useDialog();
 store.activeFilterScope = 'tabs';
 const externalDialog = ref<InstanceType<typeof ExternalClassificationDialog>>();
+const assignment = useAssignmentDialog();
 const batchActions = computed(() => [
+  { label: 'Ask assistant', onSelect: () => store.askAssistant(store.selection()) },
+  {
+    label: 'Move to branch…',
+    onSelect: () => store.run(() => assignment.moveToBranch(store.selection())),
+  },
   { label: 'Classify selected tabs externally', onSelect: () => externalDialog.value?.show() },
   {
     label: 'Inspect selected tabs',
@@ -56,7 +64,7 @@ const windows = computed(
     store.app?.windows.filter(
       (window) =>
         store.visible.some((record) => record.windowId === window.id) ||
-        (!store.search && !store.hasFilters),
+        (!store.searchMatches && !store.hasFilters),
     ) || [],
 );
 const allSelected = computed(
@@ -202,12 +210,13 @@ async function move() {
         >
       </div>
     </div>
-    <span v-if="store.searching" role="status" class="text-xs text-muted">Searching tabs?</span>
-    <div class="flex flex-col gap-2">
+    <div class="relative flex min-h-24 flex-col gap-2">
+      <UiSearchOverlay :active="store.searching" />
       <WindowCard
         v-for="window in windows"
         :key="window.id"
         :window="window"
+        :selection-actions="batchActions"
         @ai="emit('ai', $event)"
       />
       <EmptyState

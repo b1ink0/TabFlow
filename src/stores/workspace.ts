@@ -13,6 +13,7 @@ import { reuseWorkspaceState } from '../shared/utils/state-equality';
 import { tabTreeRows } from '../shared/tabs/tab-tree';
 import { useTabSearch } from '../features/tabs/useTabSearch';
 import { workspaceRows } from '../shared/workspace/workspace-navigation';
+import type { WorkspaceEditDraft } from '../shared/workspace/workspace-edits';
 import {
   errorMessage,
   type AppState,
@@ -207,7 +208,7 @@ export const useWorkspace = defineStore('workspace', () => {
       ? tabTreeRows(
           rows,
           collapsedBranches.value,
-          expanded || Boolean(search.value.trim()) || hasFilters.value,
+          expanded || searchMatches.value !== null || hasFilters.value,
         )
       : rows.map((record) => ({ record, depth: 0, childCount: 0 }));
   }
@@ -270,6 +271,91 @@ export const useWorkspace = defineStore('workspace', () => {
     }
   }
   let refreshing: Promise<void> | undefined;
+  let authoritative: AppState | undefined;
+  const savingTabDrop = ref(false);
+  let projectTabDrop: ((state: AppState) => AppState) | undefined;
+  async function saveTabDrop(draft: WorkspaceEditDraft, applyOrder: () => void) {
+    if (!app.value || savingTabDrop.value) return;
+    const baseline = app.value;
+    const originalOrder = semanticTabOrder.value;
+    const originalCollapsed = collapsedBranches.value;
+    applyOrder();
+    if (!draft.edits.length) return;
+    const optimisticOrder = semanticTabOrder.value;
+    const optimisticCollapsed = collapsedBranches.value;
+    const parents = new Map<string, string | null>();
+    const memberships = new Map<string, { projectId: string | null; categoryId: string | null }>();
+    for (const { edit } of draft.edits) {
+      if (edit.kind === 'tab_parent') parents.set(edit.recordId, edit.parentRecordId);
+      if (edit.kind === 'membership')
+        memberships.set(edit.recordId, { projectId: edit.projectId, categoryId: edit.categoryId });
+    }
+    const updatedAt = Date.now();
+    projectTabDrop = (state) => {
+      const existing = new Set(state.memberships.map((row) => row.recordId));
+      const live = new Set(state.records.map((row) => row.id));
+      return {
+        ...state,
+        records: state.records.map((row) => {
+          const membership = memberships.get(row.id);
+          return membership || parents.has(row.id)
+            ? {
+                ...row,
+                ...(membership ? { projectId: membership.projectId } : {}),
+                ...(parents.has(row.id) ? { parentRecordId: parents.get(row.id) } : {}),
+              }
+            : row;
+        }),
+        memberships: [
+          ...state.memberships.map((row) => {
+            const membership = memberships.get(row.recordId);
+            return membership ? { ...row, ...membership } : row;
+          }),
+          ...[...memberships].flatMap(([recordId, membership]) =>
+            live.has(recordId) && !existing.has(recordId)
+              ? [{ recordId, ...membership, source: 'owner' as const, updatedAt }]
+              : [],
+          ),
+        ],
+      };
+    };
+    savingTabDrop.value = true;
+    app.value = reuseWorkspaceState(app.value, projectTabDrop(baseline));
+    function rollbackOrder() {
+      if (semanticTabOrder.value === optimisticOrder) semanticTabOrder.value = originalOrder;
+      if (collapsedBranches.value === optimisticCollapsed)
+        collapsedBranches.value = originalCollapsed;
+    }
+    try {
+      try {
+        await rpc('executeWorkspaceEdit', draft);
+      } catch (error) {
+        rollbackOrder();
+        app.value = reuseWorkspaceState(app.value, authoritative ?? baseline);
+        throw error;
+      }
+      // Discard any refresh already in flight before asking for the acknowledged state.
+      if (refreshing) await refreshing.catch(() => {});
+      projectTabDrop = undefined;
+      await refresh();
+      if (
+        [...parents].some(([id, parent]) => {
+          const actual = app.value?.records.find((row) => row.id === id);
+          return !actual || (actual.parentRecordId ?? null) !== parent;
+        }) ||
+        [...memberships].some(([id, expected]) => {
+          const actual = app.value?.memberships.find((row) => row.recordId === id);
+          return (
+            actual?.projectId !== expected.projectId || actual?.categoryId !== expected.categoryId
+          );
+        })
+      )
+        rollbackOrder();
+    } finally {
+      projectTabDrop = undefined;
+      savingTabDrop.value = false;
+    }
+  }
   let activationRevision = 0,
     focusSequence = 0;
   const recentActivations = new Map<number, { tabId: number; revision: number }>();
@@ -315,7 +401,8 @@ export const useWorkspace = defineStore('workspace', () => {
         if (activation && activation.revision > startingRevision && record.live)
           record.active = record.tabId === activation.tabId;
       }
-      app.value = reuseWorkspaceState(app.value, incoming);
+      authoritative = incoming;
+      app.value = reuseWorkspaceState(app.value, projectTabDrop?.(incoming) ?? incoming);
       const liveIds = new Set(incoming.records.map((record) => record.id));
       const retainedSelection = [...selected.value].filter((id) => liveIds.has(id));
       if (retainedSelection.length !== selected.value.size)
@@ -527,6 +614,8 @@ export const useWorkspace = defineStore('workspace', () => {
     settingsDraft,
     suppressTabClicksUntil,
     semanticTabOrder,
+    savingTabDrop,
+    saveTabDrop,
     tabTreeMode,
     collapsedBranches,
     toggleBranch,

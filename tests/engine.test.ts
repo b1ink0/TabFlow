@@ -188,7 +188,12 @@ const chromeMock = {
     }),
   },
   scripting: {
-    executeScript: async (options: { target: { tabId: number }; files?: string[] }) => {
+    executeScript: async (options: {
+      target: { tabId: number };
+      files?: string[];
+      world?: string;
+    }) => {
+      if (options.world === 'MAIN') return [{ frameId: 0, result: false }];
       if (options.files) return [{ result: undefined }];
       const t = tabs.get(options.target.tabId)!;
       const content: PageContent = {
@@ -1047,6 +1052,84 @@ describe('coordinator integration', () => {
       engine.createProjectTab({ projectId: project.id, categoryId: 'missing' }),
     ).rejects.toThrow();
   });
+  it('keeps temporary tabs out of recovery and includes them after project assignment', async () => {
+    await engine.createTemporaryTab({ windowId: 1 });
+    const temporary = (await engine.state()).records.find((record) => record.temporary)!;
+    expect(temporary).toMatchObject({ nativeNewTab: true, windowId: 1 });
+    const getIds = (value: Awaited<ReturnType<typeof engine.snapshot>>) =>
+      value.windows.flatMap((window) => window.tabs.map((tab) => tab.recordId));
+    expect(getIds(await engine.snapshot())).not.toContain(temporary.id);
+    expect(getIds((await database.sessions.get('current'))!.snapshot)).not.toContain(temporary.id);
+    expect(await engine.queueOrganizationTab(temporary.tabId!)).toBeUndefined();
+
+    tabs.get(temporary.tabId!)!.url = 'https://example.test/temporary-mic-test';
+    const navigated = (await engine.state()).records.find((record) => record.id === temporary.id);
+    expect(navigated).toMatchObject({
+      temporary: true,
+      url: 'https://example.test/temporary-mic-test',
+    });
+    const pin = await engine.applyPlan({
+      summary: 'Pin temporary tab',
+      actions: [{ type: 'pin', recordIds: [temporary.id], enabled: true }],
+    });
+    expect(tabs.get(temporary.tabId!)?.pinned).toBe(true);
+    expect(await engine.undoOperation(pin.id)).toEqual([
+      expect.objectContaining({ ok: true, recordId: temporary.id }),
+    ]);
+    expect(tabs.get(temporary.tabId!)?.pinned).toBe(false);
+    const project = await engine.project({ name: 'Keep this tab' });
+    await engine.assignMembership({
+      recordIds: [temporary.id],
+      projectId: project.id,
+      categoryId: null,
+    });
+    expect(getIds(await engine.snapshot())).toContain(temporary.id);
+    expect(
+      (await engine.state()).records.find((record) => record.id === temporary.id)?.temporary,
+    ).toBeUndefined();
+    await engine.assignMembership({ recordIds: [temporary.id], projectId: null, categoryId: null });
+    expect(getIds(await engine.snapshot())).toContain(temporary.id);
+  });
+  it('inherits temporary status through native openers and workspace tab commands', async () => {
+    await engine.createTemporaryTab({ windowId: 1 });
+    const source = (await engine.state()).records.find((record) => record.temporary)!;
+    addTab(97, 1, 'https://example.test/temporary-child');
+    addTab(98, 1, 'about:blank');
+    tabs.get(97)!.openerTabId = source.tabId;
+    tabs.get(98)!.openerTabId = 97;
+    const children = (await engine.state()).records.filter((record) =>
+      [97, 98].includes(record.tabId!),
+    );
+    expect(children).toHaveLength(2);
+    expect(children.every((record) => record.temporary)).toBe(true);
+    expect(children.find((record) => record.tabId === 98)?.nativeNewTab).toBe(true);
+    for (const command of ['new', 'duplicate'] as const) {
+      const operation = await engine.tabCommand({
+        id: source.id,
+        command,
+        expected: { url: source.url, navigationVersion: source.navigationVersion },
+      });
+      const created = operation.tabCommand?.created;
+      expect(created?.recordId).toBeTruthy();
+      const record = (await engine.state()).records.find((item) => item.id === created?.recordId);
+      expect(record?.temporary).toBe(true);
+    }
+    const saved = await engine.snapshot();
+    expect(saved.windows.flatMap((window) => window.tabs.map((tab) => tab.recordId))).not.toContain(
+      children[1]!.id,
+    );
+  });
+  it('ends the temporary grouping when the browser session cache is cleared', async () => {
+    await engine.createTemporaryTab({ windowId: 1 });
+    const temporary = (await engine.state()).records.find((record) => record.temporary)!;
+    const url = 'https://example.test/browser-restored-tab';
+    tabs.get(temporary.tabId!)!.url = url;
+    await engine.reconcile();
+    await chromeMock.storage.session.clear();
+    const restored = (await engine.state()).records.find((record) => record.url === url);
+    expect(restored).toBeDefined();
+    expect(restored?.temporary).toBeUndefined();
+  });
   it('duplicates as an independent occurrence and retains a changed duplicate on Undo', async () => {
     const app = await engine.state();
     const record = app.records.find((item) => item.tabId === 11)!;
@@ -1508,6 +1591,41 @@ describe('coordinator integration', () => {
     const redone = await engine.redoOperation(operation.id);
     expect(redone.status).toBe('complete');
     expect((await database.records.get(record.id))?.live).toBe(false);
+  });
+  it('closes only the requested tab or the confirmed branch, with one Undo', async () => {
+    const app = await engine.state();
+    const parent = app.records.find((record) => record.tabId === 11)!;
+    const child = app.records.find((record) => record.tabId === 12)!;
+    const grandchild = app.records.find((record) => record.tabId === 13)!;
+    await database.records.update(child.id, { parentRecordId: parent.id });
+    await database.records.update(grandchild.id, { parentRecordId: child.id });
+    const expected = { url: parent.url, navigationVersion: parent.navigationVersion };
+    await expect(
+      engine.tabCommand({
+        id: parent.id,
+        command: 'close',
+        expected,
+        closeDescendants: [child.id],
+      }),
+    ).rejects.toThrow('branch changed');
+    const single = await engine.tabCommand({ id: parent.id, command: 'close', expected });
+    expect(single.tabCommand?.closedRecordIds).toEqual([parent.id]);
+    expect(tabs.has(12) && tabs.has(13)).toBe(true);
+    await engine.undoOperation(single.id);
+    const restored = (await engine.state()).records.find((record) => record.id === parent.id)!;
+    const operation = await engine.tabCommand({
+      id: parent.id,
+      command: 'close',
+      expected: { url: restored.url, navigationVersion: restored.navigationVersion },
+      closeDescendants: [child.id, grandchild.id],
+    });
+    expect(operation.status).toBe('complete');
+    expect(operation.tabCommand?.closedRecordIds).toEqual([parent.id, grandchild.id, child.id]);
+    expect(await engine.undoOperation(operation.id)).toHaveLength(3);
+    const live = (await engine.state()).records;
+    expect(live.find((record) => record.id === grandchild.id)?.parentRecordId).toBe(child.id);
+    expect(live.find((record) => record.id === child.id)?.parentRecordId).toBe(parent.id);
+    expect((await engine.redoOperation(operation.id)).status).toBe('complete');
   });
   it('redos metadata using before-value guards and preserves subsequent edits', async () => {
     const record = (await engine.state()).records.find((item) => item.tabId === 11)!;
@@ -3160,6 +3278,40 @@ describe('coordinator integration', () => {
       summary: 'Automatic suspension',
       status: 'complete',
     });
+  });
+  it('keeps live display capture and excluded sites out of automatic suspension', async () => {
+    const read = chromeMock.scripting.executeScript;
+    const probe = vi
+      .spyOn(chromeMock.scripting, 'executeScript')
+      .mockImplementation(async (options) =>
+        options.world === 'MAIN' && options.target.tabId === 13
+          ? [{ frameId: 0, result: true }]
+          : read(options),
+      );
+    try {
+      local.settings = { ...DEFAULTS, autoSuspend: true, suspendMinutes: 5 };
+      tabs.get(13)!.url = 'https://meeting.test/room';
+      const app = await engine.state();
+      const excluded = app.records.find((record) => record.tabId === 12)!;
+      await engine.excludeSiteFromAutoSuspend(excluded.id);
+      for (const record of app.records)
+        await database.records.put({ ...record, lastAccessed: Date.now() - 3600000 });
+      await engine.autoSuspend();
+      expect(tabs.get(12)?.url).toBe(excluded.url);
+      expect(tabs.get(13)?.url).toBe('https://meeting.test/room');
+      expect(
+        probe.mock.calls.some(
+          ([options]) => options.world === 'MAIN' && options.target.tabId === 13,
+        ),
+      ).toBe(true);
+      await engine.applyPlan({
+        summary: 'Manual suspension',
+        actions: [{ type: 'suspend', recordIds: [excluded.id] }],
+      });
+      expect(tabs.get(12)?.url).toContain('suspended.html');
+    } finally {
+      probe.mockRestore();
+    }
   });
   it('allows an explicit form-protection setting and restores only selected owned placeholders on focus', async () => {
     dirty = true;

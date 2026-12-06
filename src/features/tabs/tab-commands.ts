@@ -4,9 +4,10 @@ import type { PlanAction, TabRecord } from '../../shared/types';
 import { rpc } from '../../shared/rpc';
 import { useWorkspace } from '../../stores/workspace';
 import { useDialog } from '../../stores/dialog';
-import { cleanPageLink } from '../../shared/tabs/urls';
+import { matchesSiteList } from '../../shared/tabs/suspension-policy';
+import { cleanPageLink, pageURL } from '../../shared/tabs/urls';
 import { workspaceEditBaseline, type WorkspaceEdit } from '../../shared/workspace/workspace-edits';
-import { tabAncestors } from '../../shared/tabs/tab-tree';
+import { tabAncestors, tabDescendants } from '../../shared/tabs/tab-tree';
 import { useAssignmentDialog } from './use-assignment-dialog';
 export function useTabCommands(record: Ref<TabRecord>) {
   const store = useWorkspace();
@@ -58,23 +59,43 @@ export function useTabCommands(record: Ref<TabRecord>) {
   }
   async function execute(command: 'new' | 'duplicate' | 'close' | 'reload') {
     const target = record.value;
-    if (
-      command === 'close' &&
-      !(await dialog.ask(
-        'Close this tab?',
-        [],
-        'A snapshot is saved first. Undo reopens the address as a sleeping tab; unsaved page content cannot be restored.',
-        'Close tab',
-      ))
-    )
-      return;
+    let closeDescendants: string[] | undefined;
+    if (command === 'close') {
+      const children = tabDescendants(target.id, store.records);
+      if (children.length) {
+        const choice = await dialog.ask(
+          'Close tab branch?',
+          [],
+          `This branch contains ${children.length} other open tabs.`,
+          'Close this tab',
+          { label: 'Close whole branch', values: { branch: 'yes' } },
+        );
+        if (!choice) return;
+        if (choice.branch) closeDescendants = children;
+      }
+    }
     await store.run(async () => {
       const operation = await rpc('tabCommand', {
         id: target.id,
         command,
+        ...(closeDescendants ? { closeDescendants } : {}),
         expected: { url: target.url, navigationVersion: target.navigationVersion },
       });
-      if (operation.pauseReason) store.notify(operation.pauseReason);
+      if (operation.pauseReason) store.notify(operation.pauseReason, true);
+      if (
+        command === 'close' &&
+        (operation.status === 'complete' || operation.tabCommand?.closedRecordIds?.length)
+      )
+        store.notify(closeDescendants ? 'Branch closed' : 'Tab closed', false, {
+          label: 'Undo',
+          run: () =>
+            void store.run(async () => {
+              const outcomes = await rpc('undo', { id: operation.id });
+              await store.refresh();
+              if (outcomes.some((outcome) => !outcome.ok))
+                throw new Error('Some tabs could not be restored.');
+            }),
+        });
       await store.refresh();
       const createdId = operation.tabCommand?.created?.recordId;
       if (createdId && (command === 'new' || command === 'duplicate')) {
@@ -102,7 +123,7 @@ export function useTabCommands(record: Ref<TabRecord>) {
       );
     });
   }
-  return computed<DropdownMenuItem[]>(() => [
+  const actions = computed<DropdownMenuItem[]>(() => [
     { label: 'New tab below', disabled: record.value.locked, onSelect: () => execute('new') },
     { label: 'Duplicate tab', disabled: record.value.locked, onSelect: () => execute('duplicate') },
     {
@@ -126,26 +147,34 @@ export function useTabCommands(record: Ref<TabRecord>) {
         { label: 'Name branch…', onSelect: () => branch('branch_name') },
       ],
     },
+    {
+      label: 'Don’t auto-suspend this site',
+      disabled:
+        !pageURL(record.value.url) ||
+        matchesSiteList(record.value.url, store.app?.settings.autoSuspendExcludedSites || ''),
+      onSelect: () =>
+        store.run(async () => {
+          await rpc('excludeSiteFromAutoSuspend', { recordId: record.value.id });
+          await store.refresh();
+          store.notify('Site excluded from automatic suspension.');
+        }),
+    },
     { label: 'Close tab', disabled: record.value.locked, onSelect: () => execute('close') },
   ]);
+  return { actions, close: () => execute('close') };
 }
 
 export function useTabContext() {
   const contextGeneration = ref(0);
-  const contextOpen = ref(false),
-    menuOpen = ref(false);
-  let lastContext = 0;
+  const contextOpen = ref(false);
   function onContext(event: MouseEvent) {
-    const time = Date.now();
-    if (event.shiftKey || (lastContext && time - lastContext < 10000)) {
-      lastContext = 0;
+    if (event.shiftKey && event.button === 2) {
       contextOpen.value = false;
-      menuOpen.value = false;
       event.stopImmediatePropagation();
       contextGeneration.value++;
-    } else lastContext = time;
+    }
   }
-  return { contextGeneration, onContext, contextOpen, menuOpen };
+  return { contextGeneration, onContext, contextOpen };
 }
 
 export function useTabPlacement(record: Ref<TabRecord>) {

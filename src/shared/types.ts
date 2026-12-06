@@ -61,6 +61,7 @@ export interface MigrationReport {
   unsupported: Array<{ tabId: number; title: string; wrapper: string }>;
 }
 export interface TabRecord {
+  temporary?: true;
   nativeNewTab?: true;
   parentRecordId?: string | null;
   openerRecordId?: string | null;
@@ -416,6 +417,7 @@ export interface Operation {
   tabCommand?: {
     command: 'duplicate' | 'new' | 'close' | 'reload';
     recordId: string;
+    closedRecordIds?: string[];
     created?: {
       metadata?: string;
       tabId: number;
@@ -503,7 +505,9 @@ export interface Settings {
   aiTokenField: 'max_tokens' | 'max_completion_tokens';
   smallTokenField: 'max_tokens' | 'max_completion_tokens';
   classificationMinConfidence: number;
+  maxTabTreeLevels: number;
   autoSuspend: boolean;
+  autoSuspendExcludedSites: string;
   suspendMinutes: number;
   protectPinned: boolean;
   protectAudio: boolean;
@@ -657,6 +661,7 @@ export interface ActionAnalysis {
   failedBatch?: { recordIds: string[]; attempts: number; error: string; failedAt: number };
 }
 export interface Bindings {
+  temporaryRecordIds?: string[];
   pendingTabs?: Record<
     number,
     {

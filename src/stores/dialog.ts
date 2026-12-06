@@ -22,6 +22,7 @@ interface Dialog {
   fields: DialogField[];
   values: Record<string, string>;
   confirmLabel: string;
+  alternative?: { label: string; values: Record<string, string> };
 }
 export const useDialog = defineStore('dialog', () => {
   const current = ref<Dialog | null>(null);
@@ -33,6 +34,7 @@ export const useDialog = defineStore('dialog', () => {
     fields: DialogField[] = [],
     description?: string,
     confirmLabel = 'Continue',
+    alternative?: Dialog['alternative'],
   ): Promise<Record<string, string> | null> {
     if (current.value) throw new Error('Finish the current dialog first.');
     error.value = '';
@@ -44,12 +46,15 @@ export const useDialog = defineStore('dialog', () => {
         fields.map((f) => [f.name, f.value ?? f.options?.[0]?.value ?? '']),
       ),
       confirmLabel,
+      alternative,
     };
     return new Promise((done) => (resolve = done));
   }
-  function close(accepted: boolean) {
+  function close(accepted: boolean, alternative = false) {
     if (creating.value) return;
-    const value = accepted ? { ...current.value?.values } : null;
+    const value = accepted
+      ? { ...current.value?.values, ...(alternative ? current.value?.alternative?.values : {}) }
+      : null;
     current.value = null;
     resolve?.(value);
     resolve = undefined;

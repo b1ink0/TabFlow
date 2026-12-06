@@ -26,6 +26,8 @@ Dragging lifts the recognizable source item. A visible destination and action cu
 
 Scroll surfaces reveal hidden content with edge fades, shown only where more content exists. Sticky controls remain legible. Popovers fit the viewport and scroll internally when necessary.
 
+Searchable selects use the same side insets for the search field whether or not the options scroll. The options viewport owns its scrollbar. Use the shared tooltip's `onlyWhenTruncated` prop for labels that only need expansion on overflow. An empty category's New tab action shares the footprint of a populated tab row.
+
 ## Responsive composition
 
 Side-panel screens prioritize browsing and primary actions. Secondary detail moves into a dialog, menu or dedicated section. Desktop layouts can show navigation and detail together. Narrow layouts use an explicit return path. Toolbars distribute actions according to available width rather than squeezing labels into unusable columns.

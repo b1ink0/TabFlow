@@ -19,7 +19,10 @@ import { useDialog } from '../../stores/dialog';
 import { useWorkspace } from '../../stores/workspace';
 import { rpc } from '../../shared/rpc';
 import type { PlanAction, WindowInfo } from '../../shared/types';
-const props = defineProps<{ window: WindowInfo }>();
+const props = defineProps<{
+  window: WindowInfo;
+  selectionActions?: import('@nuxt/ui/components/ContextMenu.vue').ContextMenuItem[];
+}>();
 const emit = defineEmits<{ ai: [ids: string[]] }>();
 const store = useWorkspace();
 const listMotion = useTabListMotion();
@@ -388,11 +391,12 @@ const windowActions = computed(() => [
             :delay="200"
             :delay-on-touch-only="true"
             :touch-start-threshold="6"
-            filter="[data-protected=true],[role=checkbox],button[aria-haspopup=menu],[data-branch-toggle]"
+            filter="[data-protected=true],[role=checkbox],button[aria-haspopup=menu],[data-branch-toggle],[data-tab-close]"
             :prevent-on-filter="false"
             item-key="id"
             draggable="[data-tabloom-id]"
             :disabled="
+              store.savingTabDrop ||
               store.sort !== 'position' ||
               Boolean(store.search) ||
               Boolean(store.projectFilter) ||
@@ -400,7 +404,7 @@ const windowActions = computed(() => [
             "
             :data-window-id="window.id"
             :data-group-id="section.id"
-            class="relative flex min-w-0 flex-col"
+            class="relative flex min-w-0 flex-col gap-1"
             :on-move="treeDrag.move"
             @start="treeDrag.start"
             @end="
@@ -409,7 +413,7 @@ const windowActions = computed(() => [
               })
             "
           >
-            <UiBranchGuides v-if="store.tabTreeMode" :class="{ invisible: store.draggingTabs }" />
+            <UiBranchGuides v-if="store.tabTreeMode" />
             <TransitionGroup :css="false" @enter="listMotion.enter" @leave="listMotion.leave">
               <TabRow
                 v-for="entry in section.treeRows.slice(
@@ -417,6 +421,7 @@ const windowActions = computed(() => [
                   Math.max(0, rowLimit - section.startIndex),
                 )"
                 :key="entry.record.id"
+                :selection-actions="selectionActions"
                 :record="entry.record"
                 :tree-depth="entry.depth"
                 :child-count="entry.childCount"

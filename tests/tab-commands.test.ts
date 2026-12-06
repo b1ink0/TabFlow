@@ -32,7 +32,7 @@ beforeEach(() => {
 it('places the new sibling beside its source branch in custom orders after command completion', async () => {
   const source = { ...newRecord('https://example.test/source', 'source'), live: true };
   const commands = useTabCommands(ref(source));
-  await commands.value[0]!.onSelect?.(new Event('select'));
+  await commands.actions.value[0]!.onSelect?.(new Event('select'));
   expect(fixture.rpc).toHaveBeenCalledWith('tabCommand', {
     id: 'source',
     command: 'new',

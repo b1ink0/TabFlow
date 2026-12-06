@@ -22,7 +22,7 @@ export function pageURL(value: unknown): string | null {
     return null;
   }
 }
-/** Native blank destinations are tracked only after an explicit app creation. */
+/** Recognize native blank destinations without treating them as web URLs. */
 export function isNativeNewTabURL(value: unknown): value is string {
   return (
     typeof value === 'string' &&

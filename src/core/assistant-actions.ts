@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { workspaceEditDraftSchema } from '../shared/workspace/workspace-edits';
-import { validateTabTree } from '../shared/tabs/tab-tree';
+import { validateTabTree, MAX_SUPPORTED_TAB_TREE_LEVELS } from '../shared/tabs/tab-tree';
 import { consumePermissionReview, permissionContext, permissionPolicy } from './permission-review';
 import * as db from './db';
 import * as engine from './engine';
@@ -235,7 +235,7 @@ export async function executeAssistantAction(raw: unknown): Promise<AssistantCha
     } else if (artifact.kind === 'command') {
       const command = artifact.command;
       if (command.kind === 'workspace_edits') {
-        await engine.applyWorkspaceEdits(command, false);
+        await engine.applyWorkspaceEdits(command, false, validatedApp!.settings.maxTabTreeLevels);
         trace.outcome = `Applied ${command.edits.length} workspace edits`;
       } else if (command.kind === 'assign') {
         await engine.assignMembership(command, false);
@@ -291,9 +291,10 @@ export async function executeAssistantAction(raw: unknown): Promise<AssistantCha
 export async function executeWorkspaceEdit(raw: unknown): Promise<AssistantChange> {
   const draft = workspaceEditDraftSchema.parse(raw);
   await engine.validateWorkspaceEditTargets(draft);
+  const { maxTabTreeLevels } = await engine.settings();
   return db.database.transaction('rw', db.database.tables, async () => {
     const before = await captureMetadata();
-    await engine.applyWorkspaceEdits(draft, false);
+    await engine.applyWorkspaceEdits(draft, false, maxTabTreeLevels);
     const id = crypto.randomUUID();
     const trace: AssistantChange = {
       id,
@@ -458,6 +459,7 @@ async function restoreAssistantChange(id: string, redo: boolean): Promise<Assist
                   records.map((item) =>
                     item.id === record.id ? { ...item, parentRecordId } : item,
                   ),
+                  MAX_SUPPORTED_TAB_TREE_LEVELS,
                 );
               } catch {
                 fail('Later branch structure retained');

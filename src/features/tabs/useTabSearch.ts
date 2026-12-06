@@ -56,7 +56,7 @@ export function useTabSearch(
       controller = active;
       cleanup(() => active.abort());
       const run = ++generation;
-      if (!query.value.trim() || !settled.value.trim()) {
+      if (!query.value.trim()) {
         matches.value = null;
         pending.value = false;
         return;

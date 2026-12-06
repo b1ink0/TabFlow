@@ -3,12 +3,11 @@ import {
   PhMoon as Moon,
   PhLockKey as LockKeyhole,
   PhFileText as FileText,
-  PhDotsThree as Ellipsis,
+  PhX as Close,
 } from '@phosphor-icons/vue';
-import UContextMenu from '@nuxt/ui/components/ContextMenu.vue';
+import UContextMenu, { type ContextMenuItem } from '@nuxt/ui/components/ContextMenu.vue';
 import { useTabCommands, useTabContext, useTabPlacement } from './tab-commands';
 import { toRef } from 'vue';
-import UDropdownMenu from '@nuxt/ui/components/DropdownMenu.vue';
 import UiTabHoverCard from '../../ui/UiTabHoverCard.vue';
 import UiButton from '../../ui/UiButton.vue';
 import UiBranchToggle from '../../ui/UiBranchToggle.vue';
@@ -29,11 +28,14 @@ const props = withDefaults(
     treeDepth?: number;
     childCount?: number;
     separator?: boolean;
+    searchPending?: boolean;
+    selectionActions?: ContextMenuItem[];
   }>(),
   {
     draggable: true,
     treeDepth: 0,
     childCount: 0,
+    selectionActions: undefined,
   },
 );
 const store = useWorkspace();
@@ -113,9 +115,9 @@ const secondaryActions = computed(() => [
   { label: props.record.locked ? 'Remove protection' : 'Protect tab', onSelect: protect },
   { label: 'Edit tags and note', onSelect: note },
 ]);
-const { contextGeneration, onContext, contextOpen, menuOpen } = useTabContext();
+const { contextGeneration, onContext, contextOpen } = useTabContext();
 const placement = useTabPlacement(toRef(props, 'record'));
-const browserActions = useTabCommands(toRef(props, 'record'));
+const { actions: browserActions, close } = useTabCommands(toRef(props, 'record'));
 const actions = computed(() => [
   { label: 'Ask assistant', onSelect: () => store.askAssistant([props.record.id]) },
   ...browserActions.value.slice(0, 3),
@@ -143,6 +145,11 @@ const actions = computed(() => [
   },
   ...browserActions.value.slice(3),
 ]);
+const contextActions = computed(() =>
+  store.selected.has(props.record.id) && props.selectionActions?.length
+    ? [...props.selectionActions, { label: 'This tab', children: actions.value }]
+    : actions.value,
+);
 </script>
 <template>
   <div
@@ -153,7 +160,7 @@ const actions = computed(() => [
     :class="
       cn(
         'group/tab relative flex min-h-12 min-w-0 items-center gap-2 rounded-md px-2 hover:bg-hover transition-colors duration-150',
-        store.selected.has(record.id) && 'bg-selected',
+        store.selected.has(record.id) && 'rounded-md bg-selected',
         separator &&
           'after:pointer-events-none after:absolute after:bottom-0 after:left-(--tab-title-inset) after:right-2 after:h-px after:bg-line',
       )
@@ -165,7 +172,7 @@ const actions = computed(() => [
     <UContextMenu
       :key="contextGeneration"
       v-model:open="contextOpen"
-      :items="actions"
+      :items="contextActions"
       :modal="false"
       :content="{ onCloseAutoFocus: dialog.protectFocus }"
     >
@@ -188,7 +195,7 @@ const actions = computed(() => [
             :fallback="browserApi.runtime.getURL('icons/16.png')"
           />
           <UiTabHoverCard
-            :disabled="store.draggingTabs || contextOpen || menuOpen"
+            :disabled="searchPending || store.searching || store.draggingTabs || contextOpen"
             :title="record.title"
             :url="record.url"
             :note="record.note"
@@ -242,40 +249,38 @@ const actions = computed(() => [
           :reason="membership?.reason"
           assignment
         />
-        <Moon
-          v-if="record.suspended"
-          class="size-3.5 shrink-0 text-muted"
-          aria-label="Suspended"
-          title="Suspended"
-        />
-        <LockKeyhole
-          v-if="record.locked"
-          class="size-3.5 shrink-0 text-secondary"
-          aria-label="Protected"
-          title="Protected"
-        />
-        <FileText
-          v-if="record.content"
-          class="hidden size-3.5 shrink-0 text-muted xl:block"
-          aria-label="Content indexed"
-          title="Content indexed"
-        />
-        <UDropdownMenu
-          v-model:open="menuOpen"
-          :content="{ onCloseAutoFocus: dialog.protectFocus }"
-          :items="actions"
-          :ui="{ content: 'min-w-44 bg-overlay', item: 'min-h-9 text-[13px]' }"
-        >
-          <UiButton
-            square
-            variant="ghost"
-            size="small"
-            :title="'Actions for ' + record.title"
-            :aria-label="'Actions for ' + record.title"
-            class="absolute right-1 top-1/2 -translate-y-1/2 bg-overlay opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 [@media(hover:none)]:opacity-100"
-            ><Ellipsis class="size-4"
-          /></UiButton>
-        </UDropdownMenu>
+        <span data-tab-status class="flex min-w-5 shrink-0 items-center justify-end gap-2 pe-0.5">
+          <Moon
+            v-if="record.suspended"
+            class="size-4 shrink-0 text-muted"
+            aria-label="Suspended"
+            title="Suspended"
+          />
+          <LockKeyhole
+            v-if="record.locked"
+            class="size-3.5 shrink-0 text-secondary"
+            aria-label="Protected"
+            title="Protected"
+          />
+          <FileText
+            v-if="record.content"
+            class="hidden size-3.5 shrink-0 text-muted xl:block"
+            aria-label="Content indexed"
+            title="Content indexed"
+          />
+        </span>
+        <UiButton
+          v-if="!record.locked && !store.draggingTabs"
+          data-tab-close
+          size="small"
+          square
+          variant="ghost"
+          :aria-label="`Close ${record.title || 'tab'}`"
+          title="Close tab"
+          class="absolute right-0.5 top-1/2 size-8 min-h-8 max-sm:size-8 max-sm:min-h-8 -translate-y-1/2 opacity-0 pointer-events-none group-hover/tab:opacity-100 group-hover/tab:pointer-events-auto group-focus-within/tab:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto"
+          @click.stop="store.run(close)"
+          ><Close class="size-4"
+        /></UiButton>
       </div>
     </UContextMenu>
   </div>

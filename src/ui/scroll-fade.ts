@@ -52,10 +52,13 @@ function mount(root: HTMLElement) {
       .filter(Boolean)
       .join(' ');
     const masks: string[] = [];
+    target.toggleAttribute('data-horizontal-scroll-fade', horizontal);
     if (horizontal) {
       const fade = Math.min(16, width / 4);
+      target.style.setProperty('--scroll-mask-left', left ? '0' : '1');
+      target.style.setProperty('--scroll-mask-right', right ? '0' : '1');
       masks.push(
-        `linear-gradient(to right, ${left ? `transparent, black ${fade}px` : 'black, black 0px'}, ${right ? `black calc(100% - ${fade}px), transparent` : 'black 100%, black'})`,
+        `linear-gradient(to right, rgb(0 0 0 / var(--scroll-mask-left)), black ${fade}px, black calc(100% - ${fade}px), rgb(0 0 0 / var(--scroll-mask-right)))`,
       );
     }
     if (vertical) {
@@ -94,6 +97,9 @@ function mount(root: HTMLElement) {
       target.removeEventListener('scroll', schedule);
       target.style.removeProperty('mask-image');
       target.style.removeProperty('mask-composite');
+      target.style.removeProperty('--scroll-mask-left');
+      target.style.removeProperty('--scroll-mask-right');
+      target.removeAttribute('data-horizontal-scroll-fade');
       delete target.dataset.scrollFade;
     },
   });

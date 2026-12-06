@@ -4,6 +4,7 @@ import { PhSortAscending as SortAscending } from '@phosphor-icons/vue';
 import { useAttrs, computed, ref } from 'vue';
 import { cn } from '../shared/utils/cn';
 import type { ClassValue } from 'clsx';
+import UiTooltip from './UiTooltip.vue';
 defineOptions({ inheritAttrs: false });
 const attrs = useAttrs();
 const props = withDefaults(
@@ -14,9 +15,10 @@ const props = withDefaults(
     disabled?: boolean;
     creatable?: boolean;
     iconOnly?: boolean;
+    searchPlaceholder?: string;
     variant?: 'outline' | 'ghost';
   }>(),
-  { placeholder: 'Choose an option', variant: 'outline' },
+  { placeholder: 'Choose an option', searchPlaceholder: '', variant: 'outline' },
 );
 const emit = defineEmits<{ 'update:modelValue': [value: string]; create: [value: string] }>();
 const open = ref(false);
@@ -38,8 +40,16 @@ const selected = computed(
     props.modelValue ||
     (props.options.some((option) => option.value === '') ? emptyChoice.value : undefined),
 );
-const selectedColor = computed(
-  () => props.options.find((item) => item.value === props.modelValue)?.color,
+const selectedOption = computed(() =>
+  props.options.find((item) => item.value === props.modelValue),
+);
+const searchInput = computed(() =>
+  props.iconOnly && !props.searchPlaceholder
+    ? false
+    : {
+        placeholder: props.searchPlaceholder || 'Search options…',
+        ui: { base: 'rounded-md px-2.5 text-[13px]' },
+      },
 );
 </script>
 <template>
@@ -50,16 +60,7 @@ const selectedColor = computed(
     :items="items"
     :virtualize="items.length > 100"
     value-key="value"
-    :search-input="
-      iconOnly
-        ? false
-        : {
-            placeholder: 'Search options…',
-            ui: {
-              base: 'rounded-md px-2.5',
-            },
-          }
-    "
+    :search-input="searchInput"
     :create-item="creatable"
     :placeholder="placeholder"
     :disabled="disabled"
@@ -74,8 +75,12 @@ const selectedColor = computed(
       )
     "
     :ui="{
-      content: 'z-50 min-w-48 max-w-[calc(100vw-24px)] bg-overlay ring-line-strong p-1',
-      item: 'flex items-center gap-2 min-h-9 rounded-md before:rounded-md text-[13px] my-0.5',
+      content: 'z-50 min-w-48 max-w-[calc(100vw-24px)] bg-overlay ring-line-strong p-1.5',
+      focusScope: 'flex min-h-0 flex-col gap-1',
+      input: 'm-0 w-auto shrink-0 border-0',
+      viewport: 'min-h-0 overflow-y-auto p-0 scrollbar-thin',
+      group: 'p-0',
+      item: 'flex min-h-9 items-center gap-2 rounded-md px-2.5 before:rounded-md text-[13px]',
       itemWrapper: 'min-w-0 flex-1',
       itemLabel: 'min-w-0 truncate leading-5',
       itemTrailing: 'relative flex size-4 shrink-0 items-center justify-center self-center',
@@ -89,11 +94,21 @@ const selectedColor = computed(
       emit('update:modelValue', $event === emptyChoice ? '' : String($event ?? ''))
     "
   >
-    <template v-if="iconOnly" #default><SortAscending class="size-4" /></template>
-    <template v-if="selectedColor && !iconOnly" #leading
+    <template #default>
+      <slot v-if="iconOnly" name="icon"><SortAscending class="size-4" /></slot>
+      <UiTooltip
+        v-else-if="selectedOption"
+        :text="selectedOption.label"
+        :disabled="open"
+        only-when-truncated
+        >{{ selectedOption.label }}</UiTooltip
+      >
+      <span v-else class="min-w-0 truncate text-muted">{{ placeholder }}</span>
+    </template>
+    <template v-if="selectedOption?.color && !iconOnly" #leading
       ><span
         class="size-3 shrink-0 rounded-full border border-line-strong"
-        :style="{ backgroundColor: selectedColor }"
+        :style="{ backgroundColor: selectedOption.color }"
     /></template>
     <template #item-leading="{ item }"
       ><span
@@ -102,5 +117,8 @@ const selectedColor = computed(
         class="size-3 shrink-0 rounded-full border border-line-strong"
         :style="{ backgroundColor: item.color }"
     /></template>
+    <template #item-label="{ item }">
+      <UiTooltip :text="item.label" only-when-truncated>{{ item.label }}</UiTooltip>
+    </template>
   </USelectMenu>
 </template>

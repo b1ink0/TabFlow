@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import UButton from '@nuxt/ui/components/Button.vue';
-import UTooltip from '@nuxt/ui/components/Tooltip.vue';
+import UiTooltip from './UiTooltip.vue';
 import { ref, useAttrs, watch, type ComponentPublicInstance } from 'vue';
 import { useEventListener } from '@vueuse/core';
 import { cn } from '../shared/utils/cn';
@@ -56,17 +56,10 @@ withDefaults(
 );
 </script>
 <template>
-  <UTooltip
+  <UiTooltip
     :open="tooltipOpen"
-    :disable-hoverable-content="true"
     :text="typeof attrs.title === 'string' ? attrs.title : undefined"
     :disabled="!attrs.title"
-    :delay-duration="250"
-    :content="{ collisionPadding: 12 }"
-    :ui="{
-      content: 'h-auto max-w-[min(20rem,calc(100vw-24px))] py-1.5',
-      text: 'min-w-0 whitespace-normal break-words',
-    }"
     @update:open="updateTooltip"
   >
     <UButton
@@ -102,5 +95,5 @@ withDefaults(
     >
       <slot />
     </UButton>
-  </UTooltip>
+  </UiTooltip>
 </template>

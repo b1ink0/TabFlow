@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiSearchOverlay from '../../ui/UiSearchOverlay.vue';
 import { computed, ref, watch } from 'vue';
 import UiReorderList from '../../ui/UiReorderList.vue';
 import type { ReorderEvent } from '../../shared/utils/reorder';
@@ -16,6 +17,7 @@ import { rpc } from '../../shared/rpc';
 import { useWorkspace } from '../../stores/workspace';
 import { useDialog } from '../../stores/dialog';
 import UiButton from '../../ui/UiButton.vue';
+import UiAddTabRow from '../../ui/UiAddTabRow.vue';
 import InferenceHistory from '../assistant/InferenceHistory.vue';
 import USelectMenu from '@nuxt/ui/components/SelectMenu.vue';
 import UContextMenu, { type ContextMenuItem } from '@nuxt/ui/components/ContextMenu.vue';
@@ -76,10 +78,7 @@ const visibleTabs = computed(() =>
   ),
 );
 const treeTabs = computed(() =>
-  store.treeRows(
-    visibleTabs.value,
-    Boolean(tabSearch.value.trim()) || categoryFilter.value.length > 0,
-  ),
+  store.treeRows(visibleTabs.value, tabMatches.value !== null || categoryFilter.value.length > 0),
 );
 watch([tabMatches, categoryFilter], () => {
   shownTabs.value = 35;
@@ -179,6 +178,12 @@ async function addCategory() {
       description: values.description || '',
       displayColor: values.displayColor || null,
     });
+    await store.refresh();
+  });
+}
+function addTab(categoryId: string | null) {
+  return store.run(async () => {
+    await rpc('createProjectTab', { projectId: props.project.id, categoryId });
     await store.refresh();
   });
 }
@@ -750,6 +755,12 @@ async function retryJob(id: string) {
               @click="assign(category.id)"
               ><Check class="size-3.5" />Assign selected</UiButton
             >
+            <UiAddTabRow
+              v-if="!count(category)"
+              :label="`New tab in ${category.name}`"
+              @pointerdown.stop
+              @click.stop="addTab(category.id)"
+            />
           </div>
         </UContextMenu>
       </UiReorderList>
@@ -798,12 +809,14 @@ async function retryJob(id: string) {
           ]"
         />
       </div>
-      <span v-if="tabSearching" role="status" class="text-xs text-muted">Searching tabs…</span>
-      <p v-if="!records.length" class="py-4 text-xs text-muted">
-        No tabs are assigned to this project. Select workspace tabs and assign them here.
-      </p>
-      <div v-else class="relative flex min-w-0 flex-col">
-        <UiBranchGuides v-if="store.tabTreeMode" :class="{ invisible: store.draggingTabs }" />
+      <UiAddTabRow
+        v-if="!records.length"
+        :label="`New tab in ${project.name}`"
+        @click="addTab(null)"
+      />
+      <div v-else class="relative flex min-h-24 min-w-0 flex-col gap-1">
+        <UiSearchOverlay :active="tabSearching" />
+        <UiBranchGuides v-if="store.tabTreeMode" />
         <TabRow
           v-for="entry in treeTabs.slice(0, shownTabs)"
           :key="entry.record.id"
@@ -811,6 +824,7 @@ async function retryJob(id: string) {
           :tree-depth="entry.depth"
           :child-count="entry.childCount"
           :draggable="false"
+          :search-pending="tabSearching"
           separator
         />
         <UiLoadMore

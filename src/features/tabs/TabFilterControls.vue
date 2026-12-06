@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import UPopover from '@nuxt/ui/components/Popover.vue';
-import {
-  PhSlidersHorizontal as SlidersHorizontal,
-  PhCaretRight as ChevronRight,
-} from '@phosphor-icons/vue';
+import { PhFunnelSimple as FunnelSimple, PhCaretRight as ChevronRight } from '@phosphor-icons/vue';
 import UiButton from '../../ui/UiButton.vue';
 import UiMultiSelect from '../../ui/UiMultiSelect.vue';
 import UiSelect from '../../ui/UiSelect.vue';
@@ -15,7 +12,7 @@ import { useWorkspace } from '../../stores/workspace';
 import { useDialog } from '../../stores/dialog';
 const store = useWorkspace(),
   dialog = useDialog();
-defineProps<{ showEmptyCategories?: boolean }>();
+defineProps<{ showEmptyCategories?: boolean; compact?: boolean }>();
 const open = ref(false);
 function clearFilters() {
   store.clearActiveFilters();
@@ -120,11 +117,14 @@ function load(id: string) {
     <UiButton
       size="small"
       :variant="count ? 'default' : 'ghost'"
+      :class="compact && 'min-w-8 gap-1 px-2 max-sm:min-h-8'"
       aria-label="Filters"
       title="Filters"
-      ><SlidersHorizontal class="size-4" /><span v-if="count" class="text-xs tabular-nums">{{
-        count
-      }}</span></UiButton
+      ><FunnelSimple aria-hidden="true" class="size-4" /><span
+        v-if="count"
+        class="text-xs tabular-nums"
+        >{{ count }}</span
+      ></UiButton
     >
     <template #content
       ><div class="flex flex-col gap-1">

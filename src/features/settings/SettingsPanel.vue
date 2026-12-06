@@ -293,6 +293,24 @@ async function enablePreviews() {
           <CategoryManager v-if="activeSection === 'categories'" />
           <DataManagement v-if="activeSection === 'data'" />
           <BrowserPanelSettings v-if="activeSection === 'layout'" />
+          <div v-if="activeSection === 'layout'" class="field-label">
+            Maximum tab branch levels
+            <UiSelect
+              :model-value="String(config.maxTabTreeLevels)"
+              :options="
+                Array.from({ length: 20 }, (_, index) => ({
+                  label: String(index + 1),
+                  value: String(index + 1),
+                }))
+              "
+              aria-label="Maximum tab branch levels"
+              class="max-w-32"
+              @update:model-value="config.maxTabTreeLevels = Number($event)"
+            />
+            <span class="text-xs text-muted"
+              >Existing branches keep their levels when this limit is lowered.</span
+            >
+          </div>
           <section v-if="activeSection === 'models'" class="flex min-w-0 flex-col gap-5 pb-6">
             <div class="flex items-center gap-3">
               <h2 class="text-sm font-semibold">Generative orchestrator</h2>
@@ -667,6 +685,13 @@ async function enablePreviews() {
               trailing
               label="Protect all native grouped tabs"
             />
+            <label class="field-label">
+              Don’t auto-suspend these sites
+              <textarea v-model="config.autoSuspendExcludedSites" class="field" rows="3" />
+              <span class="text-xs text-muted"
+                >One domain or address prefix per line. Manual suspension is still available.</span
+              >
+            </label>
             <label class="field-label"
               >Never suspend these sites<textarea
                 v-model="config.neverSuspendSites"

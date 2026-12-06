@@ -90,7 +90,7 @@ async function commit(tabId: number, destination: string, expected: string) {
   }
   throw new Error('Browser did not commit the update placeholder. Reload was not allowed.');
 }
-export async function parkUpdate(snapshotId: string, recordIds: string[]) {
+export async function parkUpdate(snapshotId: string, recordIds: string[], dashboardTabId?: number) {
   if (await updateTicket()) throw new Error('Finish the previous update before reloading again.');
   await chrome.storage.local.remove('updateCompletion');
   const windows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
@@ -119,6 +119,12 @@ export async function parkUpdate(snapshotId: string, recordIds: string[]) {
         status: 'pending',
       })),
   };
+  if (
+    ticket.parked.some(
+      (item) => item.tabId === dashboardTabId && new URL(item.url).pathname === '/dashboard.html',
+    )
+  )
+    ticket.dashboardTabId = dashboardTabId;
   await db.put('operations', {
     id: ticket.operationId!,
     snapshotId,

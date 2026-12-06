@@ -34,6 +34,8 @@ export function suspensionBlock(
   if (record.locked) return 'Protected tab';
   if (record.foreignSuspended) return null;
   if (automatic && tab.active) return 'Active tab';
+  if (automatic && matchesSiteList(record.url, config.autoSuspendExcludedSites || ''))
+    return 'Site excluded from automatic suspension';
   if (tab.status === 'loading') return 'Page is loading';
   if (config.protectPinned && tab.pinned) return 'Pinned tab';
   if (config.protectAudio && tab.audible) return 'Playing audio';

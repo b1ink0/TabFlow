@@ -90,12 +90,17 @@ export interface RpcMap {
     payload: {
       id: string;
       command: 'duplicate' | 'new' | 'close' | 'reload';
+      closeDescendants?: string[];
       expected: { url: string; navigationVersion: number };
     };
     response: Operation;
   };
   createProjectTab: {
-    payload: { projectId: string; categoryId: string | null };
+    payload: { projectId: string; categoryId: string | null; windowId?: number };
+    response: void;
+  };
+  createTemporaryTab: {
+    payload: { windowId: number };
     response: void;
   };
   redo: { payload: { id: string }; response: Operation };
@@ -168,6 +173,7 @@ export interface RpcMap {
   finishUpdate: { payload: undefined; response: void };
   operationDetails: { payload: { id: string }; response: Operation | undefined };
   settings: { payload: Settings; response: Settings };
+  excludeSiteFromAutoSuspend: { payload: { recordId: string }; response: void };
   snapshot: { payload: { label: string }; response: Snapshot };
   apply: { payload: Plan; response: Operation };
   controlWakeOperation: { payload: { id: string; resume: boolean }; response: Operation };

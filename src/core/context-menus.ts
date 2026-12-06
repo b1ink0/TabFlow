@@ -96,6 +96,10 @@ export function nativeContextMenus(
         expected: { [record.id]: { url: record.url, navigationVersion: record.navigationVersion } },
       });
     });
+    await add('auto-suspend-exclude', 'Don’t auto-suspend this site', async (_info, tab) => {
+      const { record } = await target(tab);
+      await engine.excludeSiteFromAutoSuspend(record.id);
+    });
     await add('force', 'Force suspend tab', async (_info, tab) => {
       if (tab?.id === undefined || tab.incognito) throw new Error('Choose a normal browser tab.');
       await chrome.sidePanel.open({ windowId: tab.windowId });

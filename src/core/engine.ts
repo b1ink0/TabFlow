@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { version } from '../../package.json';
 import { isNativeNewTabURL } from '../shared/tabs/urls';
-import { automaticTabParent, validateTabTree } from '../shared/tabs/tab-tree';
+import {
+  automaticTabParent,
+  tabDescendants,
+  validateTabTree,
+  validateTabReparent,
+  MAX_SUPPORTED_TAB_TREE_LEVELS,
+} from '../shared/tabs/tab-tree';
 import { saveProposalRevision } from './proposal-history';
 import {
   assistantPortableSchema,
@@ -146,6 +152,24 @@ async function bindings(): Promise<Bindings> {
 async function saveBindings(value: Bindings) {
   await chrome.storage.session.set({ bindings: value });
 }
+function omitSnapshotTabs(snapshot: Snapshot, ids: ReadonlySet<string>): Snapshot {
+  if (!ids.size) return snapshot;
+  return {
+    ...snapshot,
+    windows: snapshot.windows
+      .map((window) => ({
+        ...window,
+        tabs: window.tabs
+          .filter((tab) => !ids.has(tab.recordId))
+          .map((tab) => ({
+            ...tab,
+            parentRecordId: ids.has(tab.parentRecordId || '') ? null : tab.parentRecordId,
+            openerRecordId: ids.has(tab.openerRecordId || '') ? null : tab.openerRecordId,
+          })),
+      }))
+      .filter((window) => window.tabs.length),
+  };
+}
 const managed = (t: chrome.tabs.Tab) =>
   !t.incognito && (pageURL(t.url) || suspendedInfo(t.url, origin));
 function createImportedRecordId(recordMap: Map<string, string>, sourceId: string): string {
@@ -176,6 +200,23 @@ export async function reconcile() {
     { projectId: string | null; categoryId: string | null }
   >();
   const currentIds = new Set(wins.flatMap((w) => (w.tabs || []).map((t) => String(t.id))));
+  const temporaryIds = new Set(bind.temporaryRecordIds);
+  const inheritedTemporary = new Set<number>();
+  if (temporaryIds.size) {
+    const nativeTabs = new Map(wins.flatMap((w) => (w.tabs || []).map((t) => [t.id!, t] as const)));
+    function isTemporaryTab(id: number, visiting: Set<number>): boolean {
+      const recordId = bind.pendingTabs?.[id]?.recordId ?? bind.tabs[id];
+      if (recordId) return temporaryIds.has(recordId);
+      if (inheritedTemporary.has(id)) return true;
+      const opener = nativeTabs.get(id)?.openerTabId;
+      if (opener === undefined || visiting.has(id)) return false;
+      visiting.add(id);
+      if (!isTemporaryTab(opener, visiting)) return false;
+      inheritedTemporary.add(id);
+      return true;
+    }
+    for (const id of nativeTabs.keys()) isTemporaryTab(id, new Set());
+  }
   // Browser ids are used only within storage.session; match HTTP tabs conservatively after restart.
   for (const w of wins)
     for (const t of w.tabs || []) {
@@ -188,7 +229,7 @@ export async function reconcile() {
       const nativeNewTab =
         !t.incognito &&
         isNativeNewTabURL(t.pendingUrl || t.url) &&
-        Boolean(bound?.nativeNewTab || pendingContext);
+        Boolean(bound?.nativeNewTab || pendingContext || inheritedTemporary.has(t.id!));
       const firstPage = !t.incognito && bound && isNativeNewTabURL(t.url) && pageURL(t.pendingUrl);
       if (!managed(t) && !suspended?.owned && !nativeNewTab && !firstPage) continue;
       const url = suspended?.url || firstPage || (nativeNewTab ? t.pendingUrl || t.url! : t.url!);
@@ -200,7 +241,7 @@ export async function reconcile() {
       }
       if (!r && suspended?.owned && suspended.recordId && !used.has(suspended.recordId))
         r = byId.get(suspended.recordId) || newRecord(url, suspended.recordId);
-      if (!r)
+      if (!r && !inheritedTemporary.has(t.id!))
         r = records
           .filter(
             (x) =>
@@ -218,6 +259,7 @@ export async function reconcile() {
               Number(b.pinned === t.pinned) - Number(a.pinned === t.pinned),
           )[0];
       if (!r) r = newRecord(url);
+      if (inheritedTemporary.has(t.id!)) temporaryIds.add(r.id);
       if (!byId.has(r.id)) discoveredRecords.push(r.id);
       const before = JSON.stringify(r);
       used.add(r.id);
@@ -277,6 +319,7 @@ export async function reconcile() {
       }),
     ),
   );
+  const { maxTabTreeLevels } = await settings();
   const resolving = new Set<string>();
   function inferParent(record: TabRecord) {
     if (record.parentRecordId !== undefined) return;
@@ -286,7 +329,7 @@ export async function reconcile() {
     record.openerRecordId = opener?.id || null;
     record.parentRecordId =
       opener && !resolving.has(opener.id)
-        ? automaticTabParent(opener.id, [...byId.values()])
+        ? automaticTabParent(opener.id, [...byId.values()], maxTabTreeLevels)
         : null;
     resolving.delete(record.id);
     if (!changedRecords.includes(record)) changedRecords.push(record);
@@ -335,9 +378,14 @@ export async function reconcile() {
   const windowIds = new Set(wins.map((w) => String(w.id)));
   for (const id of Object.keys(bind.windows))
     if (!windowIds.has(id)) delete bind.windows[Number(id)];
+  if (temporaryIds.size) {
+    const ids = [...temporaryIds];
+    const memberships = await db.database.memberships.bulkGet(ids);
+    bind.temporaryRecordIds = ids.filter((_id, index) => !memberships[index]?.projectId);
+  }
   await saveBindings(bind);
   const [allGroups, projects] = await Promise.all([chrome.tabGroups.query({}), db.all('projects')]);
-  await observeSession({
+  const observed: Snapshot = {
     id: uuid(),
     createdAt: now(),
     label: 'Latest observed session',
@@ -382,7 +430,8 @@ export async function reconcile() {
           })),
       }))
       .filter((window) => window.tabs.length),
-  });
+  };
+  await observeSession(omitSnapshotTabs(observed, new Set(bind.temporaryRecordIds)));
   return wins;
 }
 export const preserveSession = retainSessionForResume;
@@ -491,7 +540,7 @@ export async function resumeSession() {
     throw new Error('No saved session. Import your backup or restore through Tabox first.');
   return resumeSavedSnapshot(saved.snapshot);
 }
-export async function prepareSessionReload() {
+export async function prepareSessionReload(dashboardTabId?: number) {
   if (
     (await db.all('operations')).some((operation) => operation.status === 'running') ||
     (await db.all('jobs')).some((job) => ['queued', 'running'].includes(job.status))
@@ -502,7 +551,7 @@ export async function prepareSessionReload() {
   const recordIds = (await db.all('records'))
     .filter((record) => record.live)
     .map((record) => record.id);
-  await parkUpdate(saved.snapshot.id, recordIds);
+  await parkUpdate(saved.snapshot.id, recordIds, dashboardTabId);
 }
 export async function finishSessionReload(sameBrowserUpdate = false) {
   const ticket = await updateTicket();
@@ -595,6 +644,7 @@ export async function state(): Promise<AppState> {
     chrome.tabGroups.query({}),
   ]);
   const bind = await bindings();
+  const temporaryIds = new Set(bind.temporaryRecordIds);
   const membershipMap = new Map(memberships.map((membership) => [membership.recordId, membership]));
   const latestMigration = await db.database.migrations.orderBy('createdAt').reverse().first();
   return {
@@ -618,6 +668,7 @@ export async function state(): Promise<AppState> {
       .filter((r) => r.live)
       .map((record) => ({
         ...record,
+        temporary: temporaryIds.has(record.id) ? true : undefined,
         // The workspace searches a text preview; full cached page text stays in
         // the database so large collections do not slow every refresh.
         content: record.content
@@ -672,7 +723,7 @@ export async function state(): Promise<AppState> {
         undoState: undefined,
         actionCount: actions.length || (operation.tabCommand ? 1 : 0),
         affectedOccurrences: operation.tabCommand
-          ? 1
+          ? (operation.tabCommand.closedRecordIds?.length ?? 1)
           : new Set(actions.flatMap((action) => action.recordIds)).size,
         successfulActions: results.filter((result) => result.ok).length,
         failedActions: results.filter((result) => !result.ok).length,
@@ -686,9 +737,13 @@ export async function state(): Promise<AppState> {
     version,
   };
 }
-export async function snapshot(label = 'Automatic checkpoint', automatic = false) {
+export async function snapshot(
+  label = 'Automatic checkpoint',
+  automatic = false,
+  undo?: { kind: 'close' | 'action'; ids: string[] },
+) {
   const app = await state();
-  const value = {
+  const full: Snapshot = {
     id: uuid(),
     createdAt: now(),
     label: clip(label, 200),
@@ -726,6 +781,24 @@ export async function snapshot(label = 'Automatic checkpoint', automatic = false
       }))
       .filter((w) => w.tabs.length),
   };
+  const temporaryIds = new Set(
+    app.records.filter((record) => record.temporary).map((record) => record.id),
+  );
+  if (undo?.ids.some((id) => temporaryIds.has(id))) {
+    const targets = new Set(undo.ids);
+    // Keep surviving neighbors to identify the original window after a close.
+    const affected = {
+      ...full,
+      windows: full.windows.filter((window) =>
+        window.tabs.some((tab) => targets.has(tab.recordId)),
+      ),
+    };
+    // Undo is session-only for temporary tabs so it cannot add them to portable recovery.
+    await chrome.storage.session.set({
+      [`temporaryUndo:${undo.kind}`]: affected,
+    });
+  }
+  const value = omitSnapshotTabs(full, temporaryIds);
   await db.put('snapshots', value);
   await pruneSnapshots(app.settings);
   return value;
@@ -794,6 +867,23 @@ export async function indexLoaded(id: string) {
   await db.put('records', r);
   return r;
 }
+async function screenSharingBlock(tabId: number): Promise<string | null> {
+  try {
+    const frames = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      world: 'MAIN',
+      func: () => {
+        const sharing = Reflect.get(globalThis, '__tabflowDisplayCaptureActive');
+        return typeof sharing === 'function' ? Boolean(sharing()) : null;
+      },
+    });
+    if (frames.some(({ result }) => result === true)) return 'Sharing a screen';
+    if (frames.some(({ frameId, result }) => frameId === 0 && result === false)) return null;
+  } catch {
+    // Screen sharing state is unknown when a frame cannot be inspected.
+  }
+  return 'Screen sharing protection could not be checked';
+}
 async function suspendOne(
   id: string,
   {
@@ -839,6 +929,10 @@ async function suspendOne(
   if (!force && !r.foreignSuspended && capture) await captureTabPreview(r, config);
   r.suspendedFavicon = (await captureSuspendedFavicon(r.url)) || r.suspendedFavicon;
   await db.put('records', r);
+  if (automatic && !r.foreignSuspended) {
+    const sharing = await screenSharingBlock(tab.id!);
+    if (sharing) return { skipped: sharing };
+  }
   // Recheck immediately before navigation; inspection awaits can race user navigation.
   const fresh = await chrome.tabs.get(tab.id!);
   if (
@@ -977,7 +1071,10 @@ export async function applyPlan(raw: Plan, onPrepared?: (operation: Operation) =
           'Plan is stale: a page navigated or its browser location changed. Generate another plan.',
         );
     }
-  const before = await snapshot(plan.summary || 'Before tab changes');
+  const before = await snapshot(plan.summary || 'Before tab changes', false, {
+    kind: 'action',
+    ids: plan.actions.flatMap((action) => action.recordIds),
+  });
   const operation: Operation = {
     provenance: plan.provenance,
     collectionProposalId: plan.collectionProposalId,
@@ -1154,6 +1251,7 @@ export async function restoreSnapshot(
     onlyMissing = false,
     onOutcome,
     reuseWindowIds = [],
+    sessionCheckpoint,
   }: {
     newWindows?: boolean;
     onlyRecordIds?: string[];
@@ -1161,14 +1259,16 @@ export async function restoreSnapshot(
     onlyMissing?: boolean;
     onOutcome?: (outcome: RestoreResult) => Promise<void>;
     reuseWindowIds?: number[];
+    sessionCheckpoint?: Snapshot;
   } = {},
 ) {
-  const saved = await db.get('snapshots', id);
+  const saved = sessionCheckpoint ?? (await db.get('snapshots', id));
   if (!saved) throw new Error('Snapshot not found.');
   validateTabTree(
     saved.windows.flatMap((window) =>
       window.tabs.map((tab) => ({ id: tab.recordId, parentRecordId: tab.parentRecordId })),
     ),
+    MAX_SUPPORTED_TAB_TREE_LEVELS,
   );
   await snapshot(`Before restoring ${saved.label}`);
   await reconcile();
@@ -1420,6 +1520,7 @@ export async function tabCommand(
     .object({
       id: z.string(),
       command: z.enum(['duplicate', 'new', 'close', 'reload']),
+      closeDescendants: z.array(z.string()).optional(),
       expected: z.object({ url: z.string(), navigationVersion: z.number() }),
     })
     .parse(raw);
@@ -1439,16 +1540,46 @@ export async function tabCommand(
     )
   )
     throw new Error('An inspection target is protected until inspection finishes.');
-  const before = await snapshot(`Before ${input.command} tab`);
+  const closing = [];
+  if (input.command === 'close' && input.closeDescendants) {
+    const live = (await db.all('records')).filter((record) => record.live);
+    const confirmed = new Set(input.closeDescendants);
+    const descendants = tabDescendants(r.id, live);
+    if (descendants.length !== confirmed.size || descendants.some((id) => !confirmed.has(id)))
+      throw new Error('This branch changed. Review the close options again.');
+    for (const id of descendants) {
+      const child = await currentRecord(id);
+      if (
+        child.r.locked ||
+        jobs.some(
+          (job) =>
+            ['queued', 'running'].includes(job.status) && job.items.some((item) => item.id === id),
+        )
+      )
+        throw new Error('A branch tab is protected or under inspection.');
+      closing.push(child);
+    }
+  }
+  const before = await snapshot(
+    `Before ${input.command} tab`,
+    false,
+    input.command === 'close'
+      ? { kind: 'close', ids: [r.id, ...closing.map((entry) => entry.r.id)] }
+      : undefined,
+  );
   const operation: Operation = {
     id: uuid(),
     createdAt: now(),
     snapshotId: before.id,
-    summary: `${input.command === 'new' ? 'New tab below' : input.command + ' tab'}`,
+    summary: `${input.command === 'new' ? 'New tab below' : closing.length ? 'Close tab branch' : input.command + ' tab'}`,
     status: 'running',
     actions: [],
     results: [],
-    tabCommand: { command: input.command, recordId: r.id },
+    tabCommand: {
+      command: input.command,
+      recordId: r.id,
+      ...(input.command === 'close' ? { closedRecordIds: [] } : {}),
+    },
     postState: {},
   };
   await db.put('operations', operation);
@@ -1463,9 +1594,32 @@ export async function tabCommand(
     )
       throw new Error('The tab changed while preparing this action.');
     if (input.command === 'close') {
-      await chrome.tabs.remove(tab.id!);
-      await forgetSessionRecord(r.id);
-      await db.put('records', { ...current.r, live: false, wasOpen: false });
+      for (const child of closing) {
+        const fresh = await currentRecord(child.r.id);
+        if (
+          fresh.r.locked ||
+          fresh.tab.id !== child.tab.id ||
+          fresh.r.url !== child.r.url ||
+          fresh.r.navigationVersion !== child.r.navigationVersion
+        )
+          throw new Error('A branch tab changed while preparing this action.');
+      }
+      for (const entry of [current, ...closing.reverse()]) {
+        if (entry !== current) {
+          const fresh = await currentRecord(entry.r.id);
+          if (
+            fresh.tab.id !== entry.tab.id ||
+            fresh.r.url !== entry.r.url ||
+            fresh.r.navigationVersion !== entry.r.navigationVersion
+          )
+            throw new Error('A branch tab changed during this action.');
+        }
+        await chrome.tabs.remove(entry.tab.id!);
+        operation.tabCommand!.closedRecordIds!.push(entry.r.id);
+        await db.put('operations', operation);
+        await forgetSessionRecord(entry.r.id);
+        await db.put('records', { ...entry.r, live: false, wasOpen: false });
+      }
     } else if (input.command === 'reload') {
       if (r.suspended) throw new Error('Wake this tab before reloading it.');
       await chrome.tabs.reload(tab.id!);
@@ -1499,6 +1653,8 @@ export async function tabCommand(
         ...(input.command === 'duplicate' ? { recordId: copyId } : {}),
       };
       await db.put('operations', operation);
+      const bind = await bindings();
+      if (bind.temporaryRecordIds?.includes(r.id)) bind.temporaryRecordIds.push(copyId);
       if (input.command === 'duplicate') {
         await db.put('records', {
           ...newRecord(r.url, copyId),
@@ -1519,12 +1675,10 @@ export async function tabCommand(
           source: 'owner',
           updatedAt: now(),
         });
-        const bind = await bindings();
         bind.tabs[created.id] = copyId;
         await saveBindings(bind);
       } else {
         const membership = await db.get('memberships', r.id);
-        const bind = await bindings();
         const context = {
           recordId: copyId,
           parentRecordId: r.parentRecordId || null,
@@ -1562,7 +1716,7 @@ export async function tabCommand(
   }
   operation.completedAt = now();
   await reconcile();
-  await captureOperationPostState(operation, [r.id]);
+  await captureOperationPostState(operation, operation.tabCommand?.closedRecordIds ?? [r.id]);
   const created = operation.tabCommand?.created;
   if (created?.recordId) {
     created.metadata = await tabCommandMetadata(created.recordId);
@@ -1575,13 +1729,19 @@ async function undoTabCommand(operation: Operation): Promise<RestoreResult[]> {
   if (command.command === 'reload')
     throw new Error('Reloading cannot undo page or network effects.');
   await reconcile();
+  const ids = command.closedRecordIds ?? [command.recordId];
   if (command.command === 'close') {
-    const record = await db.get('records', command.recordId);
-    if (record?.live || record?.locked)
-      throw new Error('The closed tab was restored or protected later; retained.');
+    if (!ids.length) throw new Error('No tabs were closed.');
+    for (const id of ids) {
+      const record = await db.get('records', id);
+      if (record?.live || record?.locked)
+        throw new Error('A closed tab was restored or protected later; retained.');
+    }
+    const checkpoint = await undoCheckpoint(operation.snapshotId, 'close', ids);
     const results = await restoreSnapshot(operation.snapshotId, {
-      onlyRecordIds: [command.recordId],
+      onlyRecordIds: ids,
       onlyMissing: true,
+      sessionCheckpoint: checkpoint,
     });
     if (!results.every((item) => item.ok)) return results;
   } else {
@@ -1644,10 +1804,23 @@ async function undoTabCommand(operation: Operation): Promise<RestoreResult[]> {
   await reconcile();
   operation.status = 'undone';
   const guard: Operation = { ...operation, postState: {} };
-  await captureOperationPostState(guard, [command.recordId]);
+  await captureOperationPostState(guard, ids);
   operation.undoState = guard.postState;
   await db.put('operations', operation);
-  return [{ recordId: command.recordId, ok: true }];
+  return ids.map((recordId) => ({ recordId, ok: true }));
+}
+async function undoCheckpoint(id: string, kind: 'close' | 'action', ids: string[]) {
+  const key = `temporaryUndo:${kind}`;
+  const stored = (await chrome.storage.session.get(key))[key] as Snapshot | undefined;
+  const checkpoint = stored?.id === id ? stored : undefined;
+  const saved = checkpoint ?? (await db.get('snapshots', id));
+  if (!saved) throw new Error('Snapshot not found.');
+  const savedIds = new Set(
+    saved.windows.flatMap((window) => window.tabs.map((tab) => tab.recordId)),
+  );
+  if (ids.some((recordId) => !savedIds.has(recordId)))
+    throw new Error('The temporary tab Undo has expired.');
+  return saved;
 }
 export async function redoOperation(id: string): Promise<Operation> {
   const operation = await db.get('operations', id);
@@ -1656,7 +1829,7 @@ export async function redoOperation(id: string): Promise<Operation> {
   if (!operation.undoState) throw new Error('This older operation has no safe Redo checkpoint.');
   await reconcile();
   const ids = operation.tabCommand
-    ? [operation.tabCommand.recordId]
+    ? (operation.tabCommand.closedRecordIds ?? [operation.tabCommand.recordId])
     : [...new Set(operation.actions.flatMap((action) => action.recordIds))];
   for (const recordId of ids) {
     const { r, tab } = await currentRecord(recordId);
@@ -1679,6 +1852,7 @@ export async function redoOperation(id: string): Promise<Operation> {
           {
             id: record.id,
             command: operation.tabCommand.command,
+            closeDescendants: ids.length > 1 ? ids.filter((id) => id !== record.id) : undefined,
             expected: { url: record.url, navigationVersion: record.navigationVersion },
           },
           linkRedo,
@@ -1727,8 +1901,10 @@ export async function undoOperation(id: string) {
     }
   }
   if (!allowed.length) return retained;
+  const checkpoint = await undoCheckpoint(operation.snapshotId, 'action', allowed);
   const outcomes = await restoreSnapshot(operation.snapshotId, {
     onlyRecordIds: allowed,
+    sessionCheckpoint: checkpoint,
     restoreLoadingRecordIds: [
       ...new Set(
         operation.actions
@@ -1840,6 +2016,7 @@ export async function saveWorkItem(input: unknown): Promise<WorkItem> {
 export async function queueOrganizationTab(tabId: number): Promise<OrganizationJob | undefined> {
   const record = await db.database.records.where('tabId').equals(tabId).first();
   if (!record?.live) return;
+  if ((await bindings()).temporaryRecordIds?.includes(record.id)) return;
   const membership = await db.get('memberships', record.id);
   if (record.locked || membership?.source === 'owner') return;
   if (record.sourceRecordId) {
@@ -2122,9 +2299,17 @@ export async function saveCategory(input: {
   await db.put('projects', parent);
   return value;
 }
-export async function createProjectTab(raw: { projectId: string; categoryId: string | null }) {
+export async function createProjectTab(raw: {
+  projectId: string;
+  categoryId: string | null;
+  windowId?: number;
+}) {
   const input = z
-    .object({ projectId: z.string().min(1), categoryId: z.string().nullable() })
+    .object({
+      projectId: z.string().min(1),
+      categoryId: z.string().nullable(),
+      windowId: z.number().int().optional(),
+    })
     .parse(raw);
   if (!(await db.get('projects', input.projectId))) throw new Error('Project not found.');
   if (input.categoryId) {
@@ -2132,10 +2317,29 @@ export async function createProjectTab(raw: { projectId: string; categoryId: str
     if (!category || category.projectId !== input.projectId)
       throw new Error('Choose a category in this project.');
   }
-  const window = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
-  if (window.id === undefined || window.incognito)
-    throw new Error('Choose a regular browser window first.');
   await snapshot('Before creating a tab');
+  await createWorkspaceTab(input);
+}
+
+export async function createTemporaryTab({ windowId }: { windowId: number }) {
+  await createWorkspaceTab({
+    windowId: z.number().int().parse(windowId),
+    projectId: null,
+    categoryId: null,
+  });
+}
+
+async function createWorkspaceTab(input: {
+  windowId?: number;
+  projectId: string | null;
+  categoryId: string | null;
+}) {
+  const window =
+    input.windowId === undefined
+      ? await chrome.windows.getLastFocused({ windowTypes: ['normal'] })
+      : await chrome.windows.get(input.windowId);
+  if (window.id === undefined || window.incognito || window.type !== 'normal')
+    throw new Error('Choose a regular browser window first.');
   const tab = await chrome.tabs.create({
     windowId: window.id,
     url: 'chrome://newtab/',
@@ -2144,6 +2348,7 @@ export async function createProjectTab(raw: { projectId: string; categoryId: str
   if (tab.id === undefined) throw new Error('Browser did not return a tab handle.');
   const id = uuid();
   const bind = await bindings();
+  if (!input.projectId) bind.temporaryRecordIds = [...(bind.temporaryRecordIds || []), id];
   bind.pendingTabs = {
     ...bind.pendingTabs,
     [tab.id]: {
@@ -2219,10 +2424,15 @@ export async function validateWorkspaceEditTargets(raw: unknown): Promise<void> 
     throw new Error('Finish inspection before editing its protected targets.');
   for (const id of ids) await currentRecord(id);
 }
-export async function applyWorkspaceEdits(raw: unknown, validateBrowser = true): Promise<void> {
+export async function applyWorkspaceEdits(
+  raw: unknown,
+  validateBrowser = true,
+  maxTabTreeLevels?: number,
+): Promise<void> {
   const draft = workspaceEditDraftSchema.parse(raw);
   // Refresh session handles before opening the atomic metadata transaction.
   if (validateBrowser) await validateWorkspaceEditTargets(draft);
+  const limits = { maxTabTreeLevels: maxTabTreeLevels ?? (await settings()).maxTabTreeLevels };
   await db.database.transaction(
     'rw',
     [
@@ -2236,6 +2446,7 @@ export async function applyWorkspaceEdits(raw: unknown, validateBrowser = true):
     ],
     async () => {
       const app = {
+        settings: limits,
         records: await db.all('records'),
         memberships: await db.all('memberships'),
         projects: await db.all('projects'),
@@ -2452,11 +2663,7 @@ export async function applyWorkspaceEdits(raw: unknown, validateBrowser = true):
               !records.some((item) => item.id === edit.parentRecordId && item.live)
             )
               throw new Error('Parent tab is no longer available.');
-            validateTabTree(
-              records.map((item) =>
-                item.id === record.id ? { ...item, parentRecordId: edit.parentRecordId } : item,
-              ),
-            );
+            validateTabReparent(records, record.id, edit.parentRecordId, limits.maxTabTreeLevels);
             record.parentRecordId = edit.parentRecordId;
           } else if (edit.kind === 'branch_name') record.branchName = edit.name;
           else if (edit.kind === 'note') record.note = edit.note;
@@ -4175,6 +4382,7 @@ export async function updateRecord(
 }
 export async function exportBackup(includeAssistant = true): Promise<Backup> {
   await reconcile();
+  const temporaryIds = new Set((await bindings()).temporaryRecordIds);
   const snapshots = await db.all('snapshots');
   for (const session of await db.all('sessions'))
     if (!snapshots.some((saved) => saved.id === session.snapshot.id))
@@ -4188,9 +4396,19 @@ export async function exportBackup(includeAssistant = true): Promise<Backup> {
     areas: await db.all('areas'),
     workItems: await db.all('workItems'),
     categories: await db.all('categories'),
-    memberships: await db.all('memberships'),
+    memberships: (await db.all('memberships')).filter((item) => !temporaryIds.has(item.recordId)),
     snapshots,
-    records: (await db.all('records')).map(({ content: _content, ...r }) => r),
+    records: (await db.all('records'))
+      .filter((record) => !temporaryIds.has(record.id))
+      .map(({ content: _content, ...record }) => ({
+        ...record,
+        parentRecordId: temporaryIds.has(record.parentRecordId || '')
+          ? null
+          : record.parentRecordId,
+        openerRecordId: temporaryIds.has(record.openerRecordId || '')
+          ? null
+          : record.openerRecordId,
+      })),
     operations: await db.all('operations'),
   };
 }
@@ -4285,6 +4503,7 @@ export async function importBackup(input: unknown) {
         s.windows.flatMap((window) =>
           window.tabs.map((tab) => ({ id: tab.recordId, parentRecordId: tab.parentRecordId })),
         ),
+        MAX_SUPPORTED_TAB_TREE_LEVELS,
       );
       const imported = structuredClone(s);
       imported.id = uuid();
@@ -4333,14 +4552,25 @@ export const migration = createMigrationCoordinator({
 });
 export async function registerReader() {
   const existing = await chrome.scripting.getRegisteredContentScripts();
-  if (existing.some((s) => s.id === 'tabloom-reader'))
-    await chrome.scripting.unregisterContentScripts({ ids: ['tabloom-reader'] });
+  const ids = existing
+    .filter((script) => ['tabloom-reader', 'tabflow-display-capture'].includes(script.id))
+    .map((script) => script.id);
+  if (ids.length) await chrome.scripting.unregisterContentScripts({ ids });
   const grants = await chrome.permissions.getAll();
   const matches = grants.origins?.includes('<all_urls>')
     ? ['http://*/*', 'https://*/*']
     : grants.origins?.filter((x) => /^https?:/.test(x)) || [];
   if (matches.length)
     await chrome.scripting.registerContentScripts([
+      {
+        id: 'tabflow-display-capture',
+        matches,
+        js: ['display-capture.js'],
+        runAt: 'document_start',
+        world: 'MAIN',
+        allFrames: true,
+        persistAcrossSessions: true,
+      },
       {
         id: 'tabloom-reader',
         matches,
@@ -4350,6 +4580,21 @@ export async function registerReader() {
       },
     ]);
 }
+export async function excludeSiteFromAutoSuspend(recordId: string) {
+  const record = await db.get('records', recordId);
+  if (!record || !pageURL(record.url)) throw new Error('Choose a web tab.');
+  const config = await settings();
+  if (matchesSiteList(record.url, config.autoSuspendExcludedSites)) return;
+  const site = new URL(record.url).hostname;
+  const next = validateSettings({
+    ...config,
+    autoSuspendExcludedSites: [config.autoSuspendExcludedSites.trim(), site]
+      .filter(Boolean)
+      .join('\n'),
+  });
+  await chrome.storage.local.set({ settings: next });
+}
+
 export async function saveSettings(input: unknown) {
   const config = validateSettings(input);
   if (config.capturePreviews && !(await chrome.permissions.contains({ origins: ['<all_urls>'] })))
@@ -4615,6 +4860,7 @@ export async function autoSuspend() {
     if (!access.has(pattern))
       access.set(pattern, await chrome.permissions.contains({ origins: [pattern] }));
     if (!access.get(pattern)) continue;
+    if (!record.foreignSuspended && (await screenSharingBlock(tab.id!))) continue;
     eligible.push(record);
     if (eligible.length === 5) break;
   }

@@ -113,17 +113,29 @@ export function startBackground() {
         });
     }, 400);
   };
-  const openDashboard = async (view?: string) => {
+  const openDashboard = async (view?: string, preferredTabId?: number) => {
     const url = chrome.runtime.getURL('dashboard.html');
     const destination = view ? `${url}#${encodeURIComponent(view)}` : url;
-    const tabs = await chrome.tabs.query({ url: `${url}*` });
-    if (tabs.length) {
-      await chrome.windows.update(tabs[0]!.windowId, { focused: true });
-      await chrome.tabs.update(tabs[0]!.id!, {
+    const isDashboard = (value?: string) => value?.split(/[?#]/, 1)[0] === url;
+    const tabs = (await chrome.tabs.query({})).filter(
+      (tab) =>
+        tab.id !== undefined &&
+        !tab.incognito &&
+        isDashboard(tab.url) &&
+        (!tab.pendingUrl || isDashboard(tab.pendingUrl)),
+    );
+    const existing =
+      tabs.find((tab) => tab.id === preferredTabId) ??
+      tabs.find((tab) => tab.url === destination && tab.active) ??
+      tabs.find((tab) => tab.active) ??
+      tabs[0];
+    if (existing?.id !== undefined) {
+      await chrome.windows.update(existing.windowId, { focused: true });
+      await chrome.tabs.update(existing.id, {
         active: true,
-        ...(view ? { url: destination } : {}),
+        ...(view && existing.url !== destination ? { url: destination } : {}),
       });
-      return tabs[0]!.id!;
+      return existing.id;
     }
     const created = await chrome.tabs.create({ url: destination });
     if (created.id === undefined) throw new Error('Browser did not return the workspace tab.');
@@ -134,8 +146,13 @@ export function startBackground() {
     await interruptAssistantActions();
     await interruptPermissionReviews();
     await engine.preserveSession();
-    if (extensionUpdate) await engine.finishSessionReload(true);
-    else {
+    if (extensionUpdate) {
+      const ticket = await updateTicket();
+      if (ticket) {
+        await engine.finishSessionReload(true);
+        await openDashboard('update', ticket.dashboardTabId).catch(report);
+      }
+    } else {
       const pendingUpdate = await updateTicket();
       if (pendingUpdate && (!pendingUpdate.ready || pendingUpdate.claimed)) await pauseUpdate();
     }
@@ -164,11 +181,7 @@ export function startBackground() {
     await chrome.alarms.create('heartbeat', { periodInMinutes: 0.5 });
   };
   chrome.runtime.onInstalled.addListener((details) => {
-    void (async () => {
-      if (details.reason === 'update' && (await updateTicket()))
-        await openDashboard('update').catch(report);
-      await engine.serialized(() => init(details.reason === 'update'));
-    })().catch(report);
+    void engine.serialized(() => init(details.reason === 'update')).catch(report);
   });
   chrome.runtime.onStartup.addListener(() => {
     void engine
@@ -342,7 +355,7 @@ export function startBackground() {
       case 'revokeAssistantApprovals':
         return revokeApprovals(request.payload.threadId);
       case 'openDashboard':
-        return openDashboard(request.payload.view);
+        return openDashboard(request.payload.view, sender.tab?.id);
       case 'openBrowserAppearance':
         await chrome.tabs.create({ url: 'chrome://settings/appearance' });
         return;
@@ -354,7 +367,7 @@ export function startBackground() {
       case 'resumeSession':
         return engine.resumeSession();
       case 'reloadSafely':
-        await engine.prepareSessionReload();
+        await engine.prepareSessionReload(sender.tab?.id);
         setTimeout(() => chrome.runtime.reload(), 250);
         return;
       case 'finishUpdate':
@@ -362,6 +375,8 @@ export function startBackground() {
         return;
       case 'operationDetails':
         return db.get('operations', request.payload.id);
+      case 'excludeSiteFromAutoSuspend':
+        return engine.excludeSiteFromAutoSuspend(request.payload.recordId);
       case 'settings':
         return engine.saveSettings(request.payload);
       case 'snapshot':
@@ -387,6 +402,8 @@ export function startBackground() {
         return engine.tabCommand(request.payload);
       case 'createProjectTab':
         return engine.createProjectTab(request.payload);
+      case 'createTemporaryTab':
+        return engine.createTemporaryTab(request.payload);
       case 'redo': {
         const operation = await engine.redoOperation(request.payload.id);
         if (operation.queued) runBrowserJobs();

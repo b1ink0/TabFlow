@@ -23,7 +23,7 @@ Views send typed RPC requests to the background coordinator. Browser mutations a
 
 Each tab occurrence has a persistent UUID. Browser tab, window and group IDs are session handles. Duplicate addresses remain distinct occurrences. Browser events reconcile live handles with saved records. Original addresses are persisted before navigation to suspended placeholders.
 
-Project/category membership is independent of native window/group placement. Tags connect records across projects. A UUID parent reference and optional branch name form a hierarchy independent of both. Graph edits validate cycles and a maximum depth of five. Copied records remap their references.
+Project/category membership is independent of native window/group placement. Tags connect records across projects. A UUID parent reference and optional branch name form a hierarchy independent of both. Graph edits prevent cycles and enforce the configured depth limit for new nesting. Existing deeper branches keep their structure if the limit is lowered. Copied records remap their references.
 
 The UI receives serialized workspace snapshots, including cached text previews and proposal summaries. Full proposal drafts load on demand. Unchanged subtrees retain reactive identity, allowing background synchronization without replacing active editors or search results. Large searches and lists use bounded work and pagination. Shared display preferences retain ordering and collapsed state.
 

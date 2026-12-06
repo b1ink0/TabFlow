@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { AppState } from '../types';
-import { validateTabTree } from '../tabs/tab-tree';
+import { validateTabReparent } from '../tabs/tab-tree';
 export const workDraftFields = {
   title: z.string().trim().min(1).max(240),
   notes: z.string().max(1000),
@@ -131,7 +131,7 @@ export function workspaceEditBaseline(
   app: Pick<
     AppState,
     'records' | 'memberships' | 'projects' | 'categories' | 'areas' | 'workItems'
-  >,
+  > & { settings?: Pick<AppState['settings'], 'maxTabTreeLevels'> },
   edit: WorkspaceEdit,
 ): string {
   if (edit.kind === 'category_order') {
@@ -291,10 +291,11 @@ export function workspaceEditBaseline(
     if (edit.kind === 'tab_parent') {
       const parent = app.records.find((item) => item.id === edit.parentRecordId && item.live);
       if (edit.parentRecordId && !parent) throw new Error('Choose an existing live parent tab.');
-      validateTabTree(
-        app.records.map((item) =>
-          item.id === record.id ? { ...item, parentRecordId: edit.parentRecordId } : item,
-        ),
+      validateTabReparent(
+        app.records,
+        record.id,
+        edit.parentRecordId,
+        app.settings?.maxTabTreeLevels,
       );
       return JSON.stringify({
         url: record.url,

@@ -559,25 +559,15 @@ async function consumeWorkspaceIntent(raw?: unknown) {
 async function consumePanelReveal() {
   if (!sidePanel.value) return;
   const schema = z.object({ tabId: z.number(), at: z.number() });
-  const stored = await chrome.storage.session.get(null);
-  const reveals = Object.entries(stored)
-    .filter(([key]) => key.startsWith('workspaceReveal:'))
-    .flatMap(([key, value]) => {
-      const parsed = schema.safeParse(value);
-      return parsed.success && Date.now() - parsed.data.at <= 60_000
-        ? [{ key, tabId: parsed.data.tabId, at: parsed.data.at }]
-        : [];
-    })
-    .sort((a, b) => b.at - a.at);
-  const latest = reveals[0];
-  if (!latest) return;
-  const current = schema.safeParse((await chrome.storage.session.get(latest.key))[latest.key]);
-  if (!current.success || current.data.at !== latest.at) return;
-  await Promise.all(reveals.map((entry) => chrome.storage.session.remove(entry.key)));
-  let record = store.records.find((item) => item.live && item.tabId === latest.tabId);
+  const { id } = await chrome.windows.getCurrent();
+  const key = `workspaceReveal:${id}`;
+  const latest = schema.safeParse((await chrome.storage.session.get(key))[key]);
+  if (!latest.success || Date.now() - latest.data.at > 60_000) return;
+  await chrome.storage.session.remove(key);
+  let record = store.records.find((item) => item.live && item.tabId === latest.data.tabId);
   if (!record) {
     await store.refresh();
-    record = store.records.find((item) => item.live && item.tabId === latest.tabId);
+    record = store.records.find((item) => item.live && item.tabId === latest.data.tabId);
   }
   if (record) store.revealTab(record.id);
   else store.notify('This browser tab is no longer available.', true);
@@ -770,6 +760,7 @@ useIntervalFn(() => {
       >
         <template #body
           ><AppSidebar
+            fill
             @navigate="mobileNav = false"
             @toggle="mobileNav = false"
             @create-project="
@@ -814,6 +805,15 @@ useIntervalFn(() => {
                   aria-label="Choose project"
                   @update:model-value="store.projectFilter = $event"
                 />
+              </template>
+              <template v-else-if="sidePanel && store.view === 'tabs'" #title>
+                <span class="group/title block min-w-0">
+                  <span id="workspace-project-picker" class="block empty:hidden" />
+                  <span
+                    class="block truncate group-has-[#workspace-project-picker:not(:empty)]/title:hidden"
+                    >{{ title }}</span
+                  >
+                </span>
               </template>
               <UiButton
                 v-if="!sidePanel"
@@ -915,17 +915,26 @@ useIntervalFn(() => {
               </template>
             </div>
             <component
-              :is="store.view === 'settings' ? 'main' : UiScrollArea"
+              :is="
+                store.view === 'settings' || (sidePanel && store.view === 'tabs')
+                  ? 'main'
+                  : UiScrollArea
+              "
               v-else
               as="main"
               label="Workspace content"
               viewport-class="[&>div]:flex! [&>div]:min-h-full [&>div]:flex-col"
               :content-class="
-                cn('flex min-w-0 flex-1 flex-col gap-3 pb-6', sidePanel ? 'px-3' : 'px-6 sm:px-8')
+                cn(
+                  'flex min-w-0 flex-1 flex-col gap-3',
+                  sidePanel ? 'px-3' : 'px-6 sm:px-8',
+                  !(sidePanel && store.view === 'tabs') && 'pb-6',
+                )
               "
               :class="
                 cn(
                   'min-h-0 min-w-0 flex-1',
+                  sidePanel && store.view === 'tabs' && 'flex flex-col overflow-hidden px-3',
                   store.view === 'settings' && 'flex flex-col overflow-hidden px-6 sm:px-8',
                 )
               "

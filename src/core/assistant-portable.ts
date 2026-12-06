@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { validateTabTree } from '../shared/tabs/tab-tree';
+import { validateTabTree, MAX_SUPPORTED_TAB_TREE_LEVELS } from '../shared/tabs/tab-tree';
 import { isNativeNewTabURL } from '../shared/tabs/urls';
 import Dexie from 'dexie';
 import * as db from './db';
@@ -107,7 +107,7 @@ export async function importAssistantState(
   areaMap: Map<string, string>,
   categoryMap: Map<string, string>,
 ) {
-  validateTabTree(state.records);
+  validateTabTree(state.records, MAX_SUPPORTED_TAB_TREE_LEVELS);
   const ids = new Map([...projectMap, ...areaMap, ...categoryMap, ...recordMap]);
   for (const row of state.records) {
     if (!ids.has(row.id)) {

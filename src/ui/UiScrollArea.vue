@@ -11,6 +11,7 @@ const props = withDefaults(
     label?: string;
     horizontal?: boolean;
     hideScrollbar?: boolean;
+    nativeWheel?: boolean;
   }>(),
   {
     as: 'div',
@@ -26,6 +27,7 @@ function wheel(event: WheelEvent) {
   const element = viewport.value?.viewportElement;
   if (
     !props.horizontal ||
+    props.nativeWheel ||
     !(element instanceof HTMLElement) ||
     event.ctrlKey ||
     Math.abs(event.deltaX) >= Math.abs(event.deltaY)

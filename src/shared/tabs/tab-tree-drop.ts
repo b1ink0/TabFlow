@@ -1,5 +1,5 @@
 import type { AppState, TabRecord } from '../types';
-import { tabAncestors, validateTabTree } from './tab-tree';
+import { tabAncestors, validateTabReparent } from './tab-tree';
 import type { WorkspaceEdit } from '../workspace/workspace-edits';
 
 export type TreeDropPosition = 'before' | 'inside' | 'after' | 'root';
@@ -44,7 +44,7 @@ export function tabTreeSectionDrop(
   };
 }
 export function tabTreeDrop(
-  app: Pick<AppState, 'records' | 'memberships'>,
+  app: Pick<AppState, 'records' | 'memberships'> & Partial<Pick<AppState, 'settings'>>,
   sourceId: string,
   targetId: string,
   position: TreeDropPosition,
@@ -63,9 +63,7 @@ export function tabTreeDrop(
     throw new Error('Remove protection before moving this branch.');
   const parentRecordId =
     position === 'inside' ? targetId : position === 'root' ? null : target.parentRecordId || null;
-  validateTabTree(
-    app.records.map((record) => (record.id === sourceId ? { ...record, parentRecordId } : record)),
-  );
+  validateTabReparent(app.records, sourceId, parentRecordId, app.settings?.maxTabTreeLevels);
   const membership = app.memberships.find((item) => item.recordId === targetId);
   const projectId = membership ? membership.projectId : target.projectId;
   const categoryId = membership?.categoryId || null;

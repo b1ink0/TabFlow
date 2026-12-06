@@ -79,13 +79,16 @@ const dialog = useDialog();
               ><slot name="description"
             /></span>
             <span
-              v-if="count !== undefined"
+              v-if="count !== undefined && !$slots.actions"
               class="shrink-0 text-xs font-normal tabular-nums text-muted"
               >{{ count }}</span
             >
           </CollapsibleTrigger>
         </component>
         <div v-if="$slots.actions" class="flex shrink-0 items-center gap-1 pr-2">
+          <span v-if="count !== undefined" class="text-xs tabular-nums text-muted">{{
+            count
+          }}</span>
           <slot name="actions" />
         </div>
       </header>

@@ -157,9 +157,7 @@ function finish() {
       <div
         ref="footerActions"
         class="flex min-w-0 max-w-full items-center gap-1"
-        :class="
-          footer ? (!showCounts ? 'w-full shrink-0 justify-between' : 'shrink-0') : 'flex-wrap'
-        "
+        :class="footer ? (!showCounts ? 'w-full shrink-0 justify-end' : 'shrink-0') : 'flex-wrap'"
       >
         <UiButton
           v-if="footer"
@@ -168,6 +166,7 @@ function finish() {
           variant="ghost"
           aria-label="Create project"
           title="Create project"
+          :class="!showCounts && 'me-auto'"
           @click="emit('createProject')"
           ><FolderPlus class="size-4"
         /></UiButton>

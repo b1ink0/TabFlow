@@ -21,7 +21,7 @@ TabFlow is a Manifest V3 extension for Chromium-based browsers. Manage large tab
 ## Features
 
 - **Project workspaces.** Organize tabs into projects and categories independently of browser windows and native groups.
-- **Connected research.** Keep related pages in named, collapsible branches with up to five levels. Reorder tabs, categories and projects with drag-and-drop.
+- **Connected research.** Keep related pages in named, collapsible branches with five levels by default and a configurable limit up to 20. Reorder tabs, categories and projects with drag-and-drop.
 - **Search and tags.** Find tabs across windows by title, address, notes, tags and cached page-text previews.
 - **Saved sessions.** Save snapshots, resume missing tabs, review changes and export portable backups.
 - **Tab suspension.** Reduce memory use by keeping inactive tabs in lightweight placeholders with their original addresses preserved. Configure automatic suspension and site exceptions.

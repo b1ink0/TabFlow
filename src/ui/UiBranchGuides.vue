@@ -204,10 +204,28 @@ function measure() {
   )
     paths.value = next;
 }
+let measureUntil = 0;
 function schedule() {
   cancelAnimationFrame(frame);
-  frame = requestAnimationFrame(measure);
+  frame = requestAnimationFrame((time) => {
+    measure();
+    if (time < measureUntil) schedule();
+  });
 }
+useEventListener(target, 'tab-drop-motion', () => {
+  measureUntil = performance.now() + 200;
+  schedule();
+});
+useEventListener(target, 'transitionrun', (event) => {
+  if (
+    !['margin-block-start', 'margin-block-end', 'margin-top', 'margin-bottom'].includes(
+      event.propertyName,
+    )
+  )
+    return;
+  measureUntil = performance.now() + 200;
+  schedule();
+});
 function rowId(node: EventTarget | null) {
   if (!(node instanceof Element)) return undefined;
   const row = node.closest<HTMLElement>(selectors.value.row);
@@ -244,6 +262,8 @@ useMutationObserver(
       'style',
       'data-tab-tree-id',
       'data-tab-tree-parent',
+      'data-drop-slot-before',
+      'data-drop-slot-after',
       'data-cat-tree-id',
       'data-cat-tree-parent',
       'data-cat-tree-color',

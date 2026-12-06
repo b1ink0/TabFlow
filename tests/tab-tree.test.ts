@@ -5,6 +5,7 @@ import {
   tabDescendants,
   tabTreeRows,
   validateTabTree,
+  validateTabReparent,
 } from '../src/shared/tabs/tab-tree';
 import { newRecord } from '../src/shared/model';
 
@@ -27,6 +28,22 @@ describe('persistent tab branches', () => {
       ),
     ).toThrow('cycle');
     expect(automaticTabParent('tab-4', chain)).toBe('tab-3');
+  });
+  it('uses current parent links and keeps deeper branches when the setting is lowered', () => {
+    const extra = { id: 'extra', parentRecordId: null };
+    const tree = [...chain.map((record) => ({ ...record, live: true })), extra];
+    expect(() => validateTabReparent(tree, 'extra', 'tab-4', 5)).toThrow();
+    expect(() => validateTabReparent(tree, 'extra', 'tab-4', 20)).not.toThrow();
+    expect(() => validateTabReparent(tree, 'tab-1', null, 2)).not.toThrow();
+    expect(() => validateTabReparent(tree, 'tab-0', 'tab-4', 20)).toThrow('cycle');
+    const moved = tree.map((record) =>
+      record.id === 'tab-1' ? { ...record, parentRecordId: null } : record,
+    );
+    expect(() => validateTabReparent(moved, 'extra', 'tab-4', 5)).not.toThrow();
+    const closed = tree.map((record) =>
+      record.id === 'tab-1' ? { ...record, live: false } : record,
+    );
+    expect(() => validateTabReparent(closed, 'extra', 'tab-4', 4)).not.toThrow();
   });
   it('collects every descendant of a branch in tree order', () => {
     expect(tabDescendants('tab-0', chain)).toEqual(['tab-1', 'tab-2', 'tab-3', 'tab-4']);

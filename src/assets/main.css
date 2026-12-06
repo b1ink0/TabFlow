@@ -1,5 +1,22 @@
 @import 'tailwindcss';
 @import '@nuxt/ui';
+@property --scroll-mask-left {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 1;
+}
+@property --scroll-mask-right {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-horizontal-scroll-fade] {
+    transition:
+      --scroll-mask-left 150ms ease-out,
+      --scroll-mask-right 150ms ease-out;
+  }
+}
 @font-face {
   font-family: 'Inter Variable';
   font-style: normal;
@@ -267,6 +284,37 @@ button:disabled {
   pointer-events: none;
   box-sizing: border-box;
 }
+.drag-drop-marker[data-local-drop] {
+  z-index: 999;
+}
+[data-drop-slot-before] {
+  margin-block-start: var(--tab-drop-size);
+}
+[data-drop-slot-after] {
+  margin-block-end: var(--tab-drop-size);
+}
+.tab-drag-preview[data-tab-tree-id][data-drag-lift] {
+  opacity: 0.78 !important;
+}
+@keyframes branch-drop-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:has(.tab-drag-preview[data-tab-tree-id])
+    :is([data-tab-tree-id], [data-disclosure] header, [data-category-empty], [data-section-id]) {
+    transition:
+      margin-block-start 160ms ease-out,
+      margin-block-end 160ms ease-out;
+  }
+  .drag-drop-marker[data-local-drop] {
+    animation: branch-drop-enter 110ms ease-out both;
+  }
+}
 [data-reorder-drop='before'] {
   box-shadow: none;
 }
@@ -295,8 +343,26 @@ button:disabled {
   translate: none;
   transform: var(--tab-drag-transform, translate3d(8px, 8px, 0)) !important;
 }
-.tab-drag-placeholder:not(.tab-drag-preview) > * {
+.tab-drag-placeholder:not(.tab-drag-preview, [data-tab-tree-id]) > * {
   visibility: hidden;
+}
+.tab-drag-placeholder[data-tab-tree-id]:not(.tab-drag-preview) {
+  background: transparent;
+}
+[data-workspace-tools] :is([aria-pressed='true'], [role='tab'][data-state='active']) {
+  background-color: var(--bg-selected);
+  color: var(--text-primary);
+}
+[data-tab-tree-id]:is(:hover, :focus-within):has([data-tab-close]) [data-tab-status] {
+  visibility: hidden;
+}
+@media (hover: none) {
+  [data-tab-tree-id]:has([data-tab-close]) [data-tab-status] {
+    visibility: hidden;
+  }
+}
+body:has(.tab-drag-preview[data-tab-tree-id]) [data-disclosure] header:hover {
+  background: transparent;
 }
 [data-tabflow-scroll] [data-reka-scroll-area-viewport],
 [data-horizontal-tabs] [role='tablist'] {
@@ -334,9 +400,6 @@ button:disabled {
 }
 .assistant-composer > [data-slot='header']:not(:has([data-attachment-preview], [role='alert'])) {
   display: none;
-}
-[data-tree-drop='inside'] {
-  background: var(--bg-selected);
 }
 [data-tree-drop='before'] {
   box-shadow: none;

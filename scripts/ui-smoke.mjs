@@ -529,7 +529,7 @@ try {
         window.__routeLongTasks.push(...entries.getEntries().map((entry) => entry.duration)),
       ).observe({ type: 'longtask', buffered: true });
     });
-    await page.addInitScript(
+    await fixtureContext.addInitScript(
       ({ state, base, version }) => {
         const local = { chat: [] };
         if (window.sessionStorage.getItem('testCollectionAnalysis') === 'true') {
@@ -817,11 +817,21 @@ try {
             if (record.windowId === target.windowId) record.active = record.id === id;
           return window.__activationListener?.({ tabId: target.tabId, windowId: target.windowId });
         };
-        window.__branchingTreeFixture = () => {
+        window.__twoWindowTreeFixture = () => {
+          window.__tabTreeFixture();
+          const otherProject = state.projects.find((item) => item.name === 'Canyon Garden');
+          const record = state.records[4];
+          record.windowId = 2;
+          record.projectId = otherProject.id;
+          record.parentRecordId = null;
+          state.memberships[4].projectId = otherProject.id;
+        };
+        window.__branchingTreeFixture = (sleepSource = false) => {
           window.__tabTreeFixture();
           state.records[2].parentRecordId = 'record-0';
           state.records[3].parentRecordId = 'record-2';
           state.records[4].parentRecordId = 'record-0';
+          if (sleepSource) state.records[4].suspended = true;
         };
         window.__dragDestinationFixture = () => {
           state.categories.push({
@@ -940,7 +950,11 @@ try {
               },
             },
           },
-          windows: { getCurrent: async () => ({ id: 1 }) },
+          windows: {
+            getCurrent: async () => ({
+              id: Number(new URL(window.location.href).searchParams.get('fixtureWindow') || 1),
+            }),
+          },
           runtime: {
             onMessage: { addListener: () => {}, removeListener: () => {} },
             getURL: (path) => `${base}/${path}`,
@@ -1092,6 +1106,13 @@ try {
                 return { ok: true };
               }
               if (request.type === 'executeWorkspaceEdit') {
+                if (window.__holdTabDrop) {
+                  const accepted = await new Promise((resolve) => {
+                    window.__finishTabDrop = resolve;
+                  });
+                  delete window.__finishTabDrop;
+                  if (!accepted) return { ok: false, error: 'Synthetic drop conflict' };
+                }
                 const tables = ['records', 'memberships', 'projects', 'categories'];
                 const before = new Map(
                   tables.flatMap((table) =>
@@ -1594,6 +1615,373 @@ try {
       console.log('Large sidebar fixture loaded another batch while scrolling.');
       continue;
     }
+    if (process.env.TABFLOW_UI_FOCUS === 'pinned-projects') {
+      await page.setViewportSize({ width: 420, height: 900 });
+      await page.goto(`${base}/sidepanel.html`);
+      await page.evaluate(() =>
+        window.localStorage.setItem('tabflow.workspace.projectLayout', 'tabs'),
+      );
+      await page.reload();
+      await page.getByRole('button', { name: 'Projects', exact: true }).waitFor();
+      await page.evaluate(() => {
+        window.__dragStressFixture();
+      });
+      await activateWorkspaceAction(page, 'Refresh workspace');
+      await page.getByRole('button', { name: 'Projects', exact: true }).click();
+      const strip = page.locator('[data-project-strip]');
+      await strip.waitFor();
+      const projectTab = strip.getByRole('tab', { name: 'Harbor Library', exact: true });
+      const shortTab = strip.getByRole('tab', { name: 'Canyon Garden', exact: true });
+      const idleFill = await shortTab.evaluate(
+        (node) => window.getComputedStyle(node).backgroundColor,
+      );
+      await shortTab.hover();
+      await page.waitForFunction((idle) => {
+        const tab = [...document.querySelectorAll('[data-project-strip] [role=tab]')].find(
+          (node) => node.textContent.trim() === 'Canyon Garden',
+        );
+        return tab && window.getComputedStyle(tab).backgroundColor !== idle;
+      }, idleFill);
+      const [tabWidth, labelWidth] = await shortTab.evaluate((node) => [
+        node.getBoundingClientRect().width,
+        node.querySelector('[data-tooltip-label]').getBoundingClientRect().width,
+      ]);
+      assert(tabWidth < 128, 'A short project name uses less than the maximum width');
+      assert(Math.abs(tabWidth - labelWidth - 24) < 1, 'Short labels have equal inline padding');
+      const projectLabel = projectTab.locator('[data-tooltip-label]');
+      const projectTooltip = page
+        .locator('[data-slot=content] [data-slot=text]')
+        .filter({ hasText: 'Harbor Library' });
+      await projectLabel.evaluate((label) => (label.style.maxWidth = '200px'));
+      await projectTab.evaluate((tab) => (tab.style.width = '180px'));
+      await projectLabel.hover();
+      await page.waitForTimeout(350);
+      assert.equal(await projectTooltip.count(), 0, 'A label that fits has no tooltip');
+      await page.mouse.move(0, 0);
+      await projectTab.evaluate((tab) => (tab.style.width = '64px'));
+      await projectLabel.evaluate((label) => {
+        if (label.scrollWidth <= label.clientWidth) throw new Error('Fixture label must overflow');
+      });
+      await projectLabel.hover();
+      await projectTooltip.waitFor();
+      await page.mouse.move(0, 0);
+      await projectTab.evaluate((tab) => tab.style.removeProperty('width'));
+      await projectLabel.evaluate((label) => label.style.removeProperty('max-width'));
+      assert.equal(await projectTab.locator('[title]').count(), 0);
+      const row = page.locator('[data-workspace-record-id="record-0"]');
+      await row.waitFor();
+      const baseline = await strip.boundingBox();
+      const rowTop = (await row.boundingBox()).y;
+      await row.hover();
+      await page.mouse.wheel(0, 620);
+      await page.waitForFunction(() => {
+        const list = document.querySelector('[data-workspace-record-id="record-0"]');
+        return list?.closest('[data-reka-scroll-area-viewport]')?.scrollTop > 200;
+      });
+      assert.equal((await strip.boundingBox()).y, baseline.y);
+      assert((await row.boundingBox()).y < rowTop - 200);
+      for (const theme of ['light', 'dark']) {
+        await page.evaluate((theme) => {
+          document.documentElement.classList.remove('light', 'dark');
+          document.documentElement.classList.add(theme);
+        }, theme);
+        const segments = await page.evaluate(() => {
+          const scope = document.querySelector(
+            '[aria-label="Workspace scope"] [aria-pressed="true"]',
+          );
+          const project = document.querySelector(
+            '[data-project-strip] [role="tab"][aria-selected="true"]',
+          );
+          return [scope, project].map((node) => {
+            const style = window.getComputedStyle(node);
+            return [style.backgroundColor, style.color, style.height];
+          });
+        });
+        assert.deepEqual(segments[0], segments[1], `Selected tab styling matches in ${theme}`);
+        await page.screenshot({
+          path: `artifacts/ui-pinned-projects-${theme}.png`,
+          animations: 'disabled',
+        });
+      }
+      const selectedProject = strip.getByRole('tab', { selected: true });
+      const previousName = await selectedProject.textContent();
+      await selectedProject.press('ArrowRight');
+      assert.notEqual(await selectedProject.textContent(), previousName);
+      await strip.evaluate((node) => (node.style.maxWidth = '220px'));
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-project-strip] [data-reka-scroll-area-viewport]')
+            ?.scrollWidth >
+          document.querySelector('[data-project-strip] [data-reka-scroll-area-viewport]')
+            ?.clientWidth,
+      );
+      await strip.evaluate((node) => node.style.removeProperty('max-width'));
+      const headerPicker = page.locator('header').getByLabel('All projects', { exact: true });
+      await headerPicker.waitFor();
+      const triggerBox = await headerPicker.boundingBox();
+      const chevronBox = await headerPicker.locator('[data-slot=trailingIcon]').boundingBox();
+      assert.equal(
+        await headerPicker.evaluate((node) => window.getComputedStyle(node).paddingInlineStart),
+        '8px',
+      );
+      assert(Math.abs(triggerBox.x + triggerBox.width - chevronBox.x - chevronBox.width - 8) < 1);
+      assert.equal(await strip.getByLabel('All projects').count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Inbox', exact: true }).count(), 1);
+      await headerPicker.click();
+      const searchInput = page.getByPlaceholder('Find a project…');
+      const option = page.getByRole('option').first();
+      await option.waitFor();
+      const insets = await searchInput.evaluate((input) => {
+        const panel = input.closest('[data-slot=content]');
+        const outer = panel.getBoundingClientRect();
+        const inner = input.getBoundingClientRect();
+        const row = panel.querySelector('[role=option]').getBoundingClientRect();
+        return [
+          inner.left - outer.left,
+          outer.right - inner.right,
+          inner.left - row.left,
+          inner.right - row.right,
+        ];
+      });
+      assert(Math.abs(insets[0] - insets[1]) < 1, `Short picker insets: ${insets.join(', ')}`);
+      assert(
+        Math.abs(insets[2]) < 1 && Math.abs(insets[3]) < 1,
+        'Search and options share both edges',
+      );
+      for (const theme of ['light', 'dark']) {
+        await page.evaluate((theme) => {
+          document.documentElement.classList.remove('light', 'dark');
+          document.documentElement.classList.add(theme);
+        }, theme);
+        await page.screenshot({
+          path: `artifacts/ui-project-picker-${theme}.png`,
+          animations: 'disabled',
+        });
+      }
+      const optionsViewport = option.locator('xpath=ancestor::*[@data-slot="viewport"]');
+      await optionsViewport.evaluate((node) => (node.style.maxHeight = '80px'));
+      await optionsViewport.evaluate((node) => {
+        if (node.scrollHeight <= node.clientHeight) throw new Error('Fixture list must scroll');
+      });
+      const scrollingInsets = await searchInput.evaluate((input) => {
+        const outer = input.closest('[data-slot=content]').getBoundingClientRect();
+        const inner = input.getBoundingClientRect();
+        return [inner.left - outer.left, outer.right - inner.right];
+      });
+      assert(
+        Math.abs(scrollingInsets[0] - scrollingInsets[1]) < 1,
+        'Search keeps equal insets while options scroll',
+      );
+      await page.screenshot({
+        path: 'artifacts/ui-project-picker-scroll.png',
+        animations: 'disabled',
+      });
+      const optionLabel = option.locator('[data-slot=itemLabel]');
+      await optionLabel.evaluate((node) => (node.style.maxWidth = '48px'));
+      await optionLabel.hover();
+      await projectTooltip.waitFor();
+      const layers = await projectTooltip.evaluate((node) => {
+        const tooltip = node.closest('[data-reka-popper-content-wrapper]');
+        const option = document.querySelector('[role="option"]');
+        const picker = option.closest('[data-reka-popper-content-wrapper]');
+        return [tooltip, picker].map((layer) => Number(window.getComputedStyle(layer).zIndex));
+      });
+      assert(layers[0] > layers[1], 'The option tooltip is painted above the picker');
+      await page.screenshot({
+        path: 'artifacts/ui-project-option-tooltip.png',
+        animations: 'disabled',
+      });
+      await searchInput.hover();
+      await projectTooltip.waitFor({ state: 'hidden' });
+      await page.getByPlaceholder('Find a project…').fill('Personal');
+      await page.getByRole('option', { name: 'Personal research' }).click();
+      assert.equal(
+        await strip.getByRole('tab', { name: /Personal research/ }).getAttribute('aria-selected'),
+        'true',
+      );
+      await page.getByRole('button', { name: 'Open navigation' }).click();
+      const drawer = page.getByRole('dialog', { name: 'Navigation' });
+      const sidebar = drawer.locator('aside');
+      await sidebar.waitFor();
+      assert.equal((await sidebar.boundingBox()).width, (await drawer.boundingBox()).width);
+      await page.screenshot({
+        path: 'artifacts/ui-sidebar-navigation.png',
+        animations: 'disabled',
+      });
+      await page.keyboard.press('Escape');
+      await drawer.waitFor({ state: 'hidden' });
+      const search = page.getByRole('searchbox', { name: 'Search tabs', exact: true });
+      await search.fill('no-fictional-tab-matches');
+      await page.getByText('No matching tabs', { exact: true }).waitFor();
+      await page.locator('[data-search-overlay]').waitFor({ state: 'hidden' });
+      await strip.waitFor();
+      await page.clock.install();
+      for (const theme of ['dark', 'light']) {
+        await page.evaluate((theme) => {
+          document.documentElement.classList.remove('dark', 'light');
+          document.documentElement.classList.add(theme);
+        }, theme);
+        await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+        await search.fill(`no-fictional-tab-matches-${theme}`);
+        await page.clock.runFor(100);
+        const overlay = page.locator('[data-search-overlay]');
+        await overlay.waitFor();
+        const geometry = await overlay.evaluate((node) => {
+          const area = node.getBoundingClientRect();
+          const spinner = node.querySelector('[role=status]').getBoundingClientRect();
+          const viewport = node.parentElement
+            .querySelector('[data-reka-scroll-area-viewport]')
+            .getBoundingClientRect();
+          return [
+            area.bottom - viewport.bottom,
+            spinner.y + spinner.height / 2 - (area.top + area.bottom) / 2,
+          ];
+        });
+        assert(
+          geometry.every((difference) => Math.abs(difference) < 2),
+          `Search geometry: ${geometry}`,
+        );
+        await page.screenshot({
+          path: `artifacts/ui-search-empty-loading-${theme}.png`,
+          animations: 'disabled',
+        });
+        await page.clock.resume();
+        await overlay.waitFor({ state: 'hidden' });
+      }
+      console.log(
+        'Horizontal projects stay pinned while the list scrolls. Wheel, arrow-key selection and searchable picker passed.',
+      );
+      continue;
+    }
+    if (process.env.TABFLOW_UI_FOCUS === 'window-follow') {
+      await page.setViewportSize({ width: 420, height: 900 });
+      await page.goto(`${base}/sidepanel.html?fixtureWindow=1`);
+      await page.evaluate(() =>
+        window.localStorage.setItem('tabflow.workspace.projectLayout', 'tabs'),
+      );
+      await page.reload();
+      await page.getByRole('button', { name: 'Projects', exact: true }).waitFor();
+      await page.evaluate(() => window.__twoWindowTreeFixture());
+      await activateWorkspaceAction(page, 'Refresh workspace');
+      await page.getByRole('button', { name: 'Projects', exact: true }).click();
+      const original = page.getByRole('tab', { name: /Harbor Library/ });
+      await original.click();
+      const row = page.locator('[data-workspace-record-id="record-0"]');
+      const before = await row.boundingBox();
+      const other = await fixtureContext.newPage();
+      await other.setViewportSize({ width: 420, height: 900 });
+      await other.goto(`${base}/sidepanel.html?fixtureWindow=2`);
+      await other.getByRole('button', { name: 'Projects', exact: true }).waitFor();
+      await other.evaluate(() => window.__twoWindowTreeFixture());
+      await activateWorkspaceAction(other, 'Refresh workspace');
+      await other.getByRole('button', { name: 'Projects', exact: true }).click();
+      await other.getByRole('tab', { name: /Canyon Garden/ }).click();
+      await other.evaluate(() => window.__activateFixtureTab('record-4'));
+      await page.evaluate(() => window.__activateFixtureTab('record-4'));
+      await other
+        .locator('[data-workspace-record-id="record-4"] button[aria-current="page"]')
+        .waitFor();
+      assert.equal(await original.getAttribute('aria-selected'), 'true');
+      assert.equal((await row.boundingBox()).y, before.y);
+      assert.equal(await page.locator('[data-workspace-record-id="record-4"]').count(), 0);
+      await other.close();
+      console.log(
+        'Automatic follow preserved project selection and scroll in the other browser window.',
+      );
+      continue;
+    }
+    if (process.env.TABFLOW_UI_FOCUS === 'workspace-feedback') {
+      await page.clock.install();
+      for (const surface of ['sidepanel', 'dashboard']) {
+        await page.setViewportSize({ width: surface === 'sidepanel' ? 420 : 1440, height: 900 });
+        await page.goto(`${base}/${surface}.html${surface === 'dashboard' ? '#tabs' : ''}`);
+        const search = page.getByRole('searchbox', { name: 'Search tabs', exact: true });
+        await search.waitFor();
+        await page.evaluate(() => window.__branchingTreeFixture());
+        await activateWorkspaceAction(page, 'Refresh workspace');
+        if (surface === 'sidepanel') {
+          await page.getByRole('button', { name: 'Projects', exact: true }).click();
+          const project = page.getByRole('button', { name: /^Harbor Library\b/ });
+          if ((await project.getAttribute('aria-expanded')) !== 'true') await project.click();
+          await activateWorkspaceAction(page, 'Select tabs');
+        }
+        const row = (index) =>
+          page.locator(
+            surface === 'sidepanel'
+              ? `[data-workspace-record-id="record-${index}"]`
+              : `[data-tabloom-id="record-${index}"]`,
+          );
+        await row(0).getByRole('checkbox').click();
+        await row(1).getByRole('checkbox').click();
+        let first = await row(0).boundingBox(),
+          second = await row(1).boundingBox();
+        assert(second.y > first.y + first.height, 'Selected rows have a visible gap');
+        await row(1).getByText('Branch level 2', { exact: true }).click({ button: 'right' });
+        await page.getByRole('menuitem', { name: 'Move to branch…', exact: true }).waitFor();
+        await page.keyboard.press('Escape');
+        await page
+          .getByRole('menuitem', { name: 'Move to branch…', exact: true })
+          .waitFor({ state: 'hidden' });
+        for (const theme of ['light', 'dark']) {
+          await page.evaluate((theme) => {
+            document.documentElement.classList.remove('light', 'dark');
+            document.documentElement.classList.add(theme);
+          }, theme);
+          first = await row(0).boundingBox();
+          await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+          await search.fill('Branch level 5');
+          await page.clock.runFor(135);
+          await page.locator('[data-tab-hover-card]').waitFor({ state: 'hidden' });
+          const spinner = page.getByRole('status').filter({ hasText: 'Searching tabs…' });
+          await spinner.waitFor();
+          await page.waitForFunction(
+            () => {
+              const status = [...document.querySelectorAll('[role="status"]')].find((node) =>
+                node.textContent.includes('Searching tabs'),
+              );
+              return status && Number(window.getComputedStyle(status.parentElement).opacity) > 0.8;
+            },
+            undefined,
+            { polling: 25 },
+          );
+          assert.equal(
+            (await row(0).boundingBox()).y,
+            first.y,
+            'Pending search preserves row position',
+          );
+          await page.screenshot({
+            path: `artifacts/ui-workspace-feedback-${surface}-${theme}.png`,
+            animations: 'allow',
+          });
+          await page.clock.resume();
+          await row(0).waitFor({ state: 'hidden' });
+          await page
+            .getByRole('status')
+            .filter({ hasText: 'Searching tabs…' })
+            .waitFor({ state: 'hidden' });
+          await row(4).waitFor();
+          await search.fill('');
+          await row(0).waitFor();
+        }
+        await row(0).getByRole('checkbox').click();
+        await row(3).getByRole('checkbox').click();
+        await row(1).locator('[data-tab-tree-title]').click({ button: 'right' });
+        await page.getByRole('menuitem', { name: 'Move to branch…', exact: true }).click();
+        await page
+          .getByRole('dialog', { name: 'Move selection to branch' })
+          .getByRole('button', { name: 'Move', exact: true })
+          .click();
+        await page.waitForFunction(
+          () =>
+            window.__maintenanceState().records.find((item) => item.id === 'record-3')
+              .parentRecordId === 'record-0',
+        );
+      }
+      console.log(
+        'Selection gaps, right-click actions, and stable search overlays passed on both surfaces and themes.',
+      );
+      continue;
+    }
     if (process.env.TABFLOW_UI_FOCUS === 'activation') {
       await page.goto(`${base}/sidepanel.html`);
       await page.getByRole('button', { name: 'Projects', exact: true }).waitFor();
@@ -1639,6 +2027,9 @@ try {
       await root.getByRole('button', { name: 'Collapse tab branch', exact: true }).click();
       await leaf.waitFor({ state: 'hidden' });
       await page.evaluate(() => window.__activateFixtureTab('record-4'));
+      await root.getByRole('button', { name: 'Expand tab branch', exact: true }).waitFor();
+      await leaf.waitFor({ state: 'hidden' });
+      await activateWorkspaceAction(page, 'Reveal current tab');
       await leaf.locator('button[aria-current=page]').waitFor();
       await page.screenshot({ path: 'artifacts/ui-activation-stable.png', animations: 'disabled' });
       await page.setViewportSize({ width: 420, height: 900 });
@@ -1933,6 +2324,20 @@ try {
         0,
       );
       await page.locator('[aria-label="TabFlow update progress"] [role=progressbar]').waitFor();
+      await page.evaluate(() => {
+        window.location.hash = 'tabs';
+      });
+      const footer = page.locator('[data-tabflow-sticky-footer]');
+      const finish = footer.getByRole('button', { name: 'Finish update', exact: true });
+      await finish.waitFor();
+      const finishBox = await finish.boundingBox();
+      const restoreBox = await footer
+        .getByRole('button', { name: 'Restore a snapshot' })
+        .boundingBox();
+      assert(Math.abs(restoreBox.x - finishBox.x - finishBox.width - 4) < 1);
+      assert.equal(finishBox.y, restoreBox.y);
+      await page.getByText(/^Current session saved\./).waitFor({ state: 'hidden' });
+      await page.screenshot({ path: 'artifacts/ui-update-footer.png', animations: 'disabled' });
       assert.deepEqual(errors, []);
       await page.close();
       continue;
@@ -2343,18 +2748,20 @@ try {
         assert.equal(
           await page.locator('[data-category-empty]').evaluateAll((nodes) =>
             nodes.every((node) => {
-              const label = node.closest('[data-disclosure]').querySelector('[data-reorder-label]');
+              const project = node.closest('[data-project-order-id]');
+              const populated = project?.querySelector('[data-workspace-record-id]');
+              if (!populated) return true;
+              const empty = node.getBoundingClientRect();
+              const row = populated.getBoundingClientRect();
               return (
-                Math.abs(
-                  node.getBoundingClientRect().left +
-                    Number.parseFloat(window.getComputedStyle(node).paddingLeft) -
-                    label.getBoundingClientRect().left,
-                ) < 1
+                Math.abs(empty.left - row.left) < 1 &&
+                Math.abs(empty.right - row.right) < 1 &&
+                Math.abs(empty.height - row.height) < 1
               );
             }),
           ),
           true,
-          'Empty category text aligns with its category label',
+          'Empty category action matches a populated tab row',
         );
       };
       await assertEmptyAlignment();
@@ -2711,9 +3118,24 @@ try {
       await page.waitForFunction(() =>
         document.querySelector('[data-horizontal-tabs] [data-scroll-fade="right"]'),
       );
+      const waitForHorizontalAlpha = (edge, value) =>
+        page.waitForFunction(
+          ({ edge, value }) => {
+            const el = document.querySelector('[data-horizontal-tabs] [data-scroll-fade]');
+            if (!el) return false;
+            const alpha = Number(
+              window.getComputedStyle(el).getPropertyValue(`--scroll-mask-${edge}`),
+            );
+            return value === 'between' ? alpha > 0 && alpha < 1 : alpha === value;
+          },
+          { edge, value },
+        );
+      await waitForHorizontalAlpha('right', 0);
       await horizontal.evaluate((el) => {
         el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
       });
+      await waitForHorizontalAlpha('left', 'between');
+      await waitForHorizontalAlpha('left', 0);
       await page.waitForFunction(() =>
         document.querySelector('[data-horizontal-tabs] [data-scroll-fade="left right"]'),
       );
@@ -2736,15 +3158,21 @@ try {
       await horizontal.evaluate((el) => {
         el.scrollLeft = el.scrollWidth;
       });
+      await waitForHorizontalAlpha('right', 'between');
+      await waitForHorizontalAlpha('right', 1);
       await page.waitForFunction(() =>
         document.querySelector('[data-horizontal-tabs] [data-scroll-fade="left"]'),
       );
+      await page.emulateMedia({ reducedMotion: 'reduce' });
       await horizontal.evaluate((el) => {
         el.scrollLeft = 0;
       });
       await page.waitForFunction(() =>
         document.querySelector('[data-horizontal-tabs] [data-scroll-fade="right"]'),
       );
+      await waitForHorizontalAlpha('left', 1);
+      assert.equal(await horizontal.evaluate((el) => el.getAnimations().length), 0);
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.waitForFunction(
         () =>
@@ -3458,18 +3886,66 @@ try {
       await page.setViewportSize({ width: 420, height: 900 });
       await page.goto(`${base}/sidepanel.html#tabs`);
       await page.getByRole('button', { name: 'Projects', exact: true }).waitFor();
-      await page.evaluate(() => window.__branchingTreeFixture());
+      await page.evaluate(() => window.__branchingTreeFixture(true));
       await activateWorkspaceAction(page, 'Refresh workspace');
       await page.getByRole('button', { name: 'Projects', exact: true }).click();
       const project = page.getByRole('button', { name: /^Harbor Library\b/ });
       if ((await project.getAttribute('aria-expanded')) !== 'true') await project.click();
       const row = (id) => page.locator(`[data-workspace-record-id="record-${id}"]`);
       await row(4).waitFor();
+      const status = row(4).locator('[data-tab-status]');
+      const sleepBox = await status.getByLabel('Sleeping tab').boundingBox();
+      assert.equal(
+        await status.evaluate((node) => window.getComputedStyle(node).visibility),
+        'visible',
+      );
       await row(4).locator('button').first().hover();
       await page.locator('[data-tab-hover-card]').waitFor();
+      const close = row(4).locator('[data-tab-close]');
+      assert.equal(
+        await status.evaluate((node) => window.getComputedStyle(node).visibility),
+        'hidden',
+      );
+      const closeBox = await close.boundingBox();
+      const closeIcon = await close.locator('svg').boundingBox();
+      assert(Math.abs(sleepBox.x - closeIcon.x) < 1);
+      assert(Math.abs(sleepBox.y - closeIcon.y) < 1);
+      assert.equal(sleepBox.width, closeIcon.width);
+      assert.equal(closeBox.width, closeBox.height, 'Close control has a square hit area');
+      assert.equal(
+        await close.evaluate((button) => window.getComputedStyle(button).backgroundColor),
+        'rgba(0, 0, 0, 0)',
+      );
       await page.mouse.move(410, 870);
       await page.locator('[data-tab-hover-card]').waitFor({ state: 'hidden' });
+      assert.equal(
+        await status.evaluate((node) => window.getComputedStyle(node).visibility),
+        'visible',
+      );
+      await page.evaluate(() => {
+        document.addEventListener('transitionrun', (event) => {
+          if (
+            event.target instanceof window.Element &&
+            event.target.matches('[data-drop-slot-before], [data-drop-slot-after]') &&
+            event.propertyName.startsWith('margin')
+          )
+            document.documentElement.setAttribute('data-fixture-slot-animated', '');
+        });
+        document.addEventListener('tab-drop-motion', (event) => {
+          if (
+            event.target instanceof window.HTMLElement &&
+            event.target.dataset.tabTreeId === 'record-4'
+          )
+            document.documentElement.setAttribute('data-fixture-tab-landed', '');
+        });
+      });
       const drag = async (source, target, position, capture) => {
+        await page.evaluate(() =>
+          document.documentElement.removeAttribute('data-fixture-slot-animated'),
+        );
+        await page.mouse.move(4, 4, { steps: 8 });
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('[data-tab-hover-card]'));
         const from = await row(source).boundingBox(),
           to = await row(target).boundingBox();
         const icon = await row(target).locator('[data-tab-tree-icon]').boundingBox();
@@ -3484,37 +3960,92 @@ try {
         await page.mouse.move(x, y, { steps: 15 });
         await page.screenshot({ path: 'artifacts/ui-drag-debug.png', animations: 'disabled' });
         await page.locator(`[data-tree-drop="${position}"]`).waitFor();
-        await page.locator('[data-drag-feedback]').waitFor();
-        const feedback = await page.locator('[data-drag-feedback]').boundingBox();
-        const lifted = await page.locator('.tab-drag-preview').boundingBox();
+        const cue = page.locator(`[data-local-drop="${position}"]`);
+        await cue.waitFor();
+        const motion = await cue.evaluate((node) => ({
+          name: window.getComputedStyle(node).animationName,
+          duration: window.getComputedStyle(node).animationDuration,
+        }));
+        assert.deepEqual(motion, { name: 'branch-drop-enter', duration: '0.11s' });
+        await page.waitForFunction(
+          () =>
+            Number(window.getComputedStyle(document.querySelector('[data-local-drop]')).opacity) >=
+            0.99,
+        );
+        await page.waitForFunction(
+          (height) =>
+            Math.abs(
+              document.querySelector('[data-local-drop]').getBoundingClientRect().height - height,
+            ) < 1,
+          from.height,
+        );
+        await page.locator('html[data-fixture-slot-animated]').waitFor({ state: 'attached' });
+        const lift = await page.locator('.tab-drag-preview[data-drag-lift]').boundingBox();
         assert(
-          feedback.y >= lifted.y + lifted.height || feedback.y + feedback.height <= lifted.y,
-          'Drop clue stays outside lifted row text',
+          Math.abs(lift.x + lift.width * 0.55 - x) < 3,
+          'Lift follows the horizontal grab point',
         );
-        assert.match(
-          await page.locator('[data-drag-feedback]').innerText(),
-          new RegExp(
-            position === 'inside'
-              ? 'Nest inside'
-              : position === 'root'
-                ? 'Move to root'
-                : position === 'before'
-                  ? 'Move above'
-                  : 'Move below',
-          ),
-        );
+        assert(Math.abs(lift.y + from.height / 2 - y) < 3, 'Lift keeps the pointer grab point');
+        await page.locator('[data-tab-parent-connectors]').first().waitFor({ state: 'visible' });
         await page.screenshot({
           path: capture || `artifacts/ui-drag-${position}-feedback.png`,
           animations: 'disabled',
         });
+        if (capture === 'artifacts/ui-drag-nest.png') {
+          const checkCue = async () => {
+            const marker = await cue.evaluate((node) => ({
+              height: node.getBoundingClientRect().height,
+              width: node.getBoundingClientRect().width,
+            }));
+            assert(
+              Math.abs(marker.height - from.height) < 1,
+              'Slot matches the dragged row height',
+            );
+            assert(marker.width > 100, 'The slot previews the space used by the moved row');
+            await page.locator('[data-drop-slot-after]').waitFor();
+          };
+          await checkCue();
+          await page.evaluate(() => document.documentElement.classList.replace('dark', 'light'));
+          await checkCue();
+          await page.screenshot({
+            path: 'artifacts/ui-drag-nest-light.png',
+            animations: 'disabled',
+          });
+          await page.evaluate(() => document.documentElement.classList.replace('light', 'dark'));
+        }
         await page.mouse.up();
       };
+      await page.evaluate(() => {
+        window.__holdTabDrop = true;
+      });
       await drag(4, 2, 'inside', 'artifacts/ui-drag-nest.png');
+      await page.locator('html[data-fixture-tab-landed]').waitFor({ state: 'attached' });
+      await page.waitForFunction(() => Boolean(window.__finishTabDrop));
+      const nested = page.locator('[data-tab-tree-id="record-4"][data-tab-tree-parent="record-2"]');
+      await nested.waitFor();
+      const readCount = await page.evaluate(() => window.__stateReplyCount);
+      await activateWorkspaceAction(page, 'Refresh workspace');
+      await page.waitForFunction((previous) => window.__stateReplyCount > previous, readCount);
+      assert.notEqual(
+        await page.evaluate(
+          () =>
+            window.__maintenanceState().records.find((item) => item.id === 'record-4')
+              .parentRecordId,
+        ),
+        'record-2',
+      );
+      assert.equal(await nested.count(), 1, 'An older refresh preserves the optimistic placement');
+      await page.evaluate(() => {
+        window.__holdTabDrop = false;
+        window.__finishTabDrop(true);
+      });
       await page.waitForFunction(
         () =>
           window.__maintenanceState().records.find((item) => item.id === 'record-4')
             .parentRecordId === 'record-2',
       );
+      await page.waitForFunction((previous) => window.__stateReplyCount > previous + 1, readCount);
+      assert.equal(await nested.count(), 1, 'The acknowledged placement matches the preview');
       await drag(2, 1, 'before');
       assert.deepEqual(
         await page
@@ -3530,6 +4061,18 @@ try {
         ),
         'record-2',
       );
+      await page.evaluate(() => {
+        window.__holdTabDrop = true;
+      });
+      await drag(4, 1, 'root', 'artifacts/ui-drag-root.png');
+      await page.waitForFunction(() => Boolean(window.__finishTabDrop));
+      await nested.waitFor({ state: 'detached' });
+      await page.evaluate(() => {
+        window.__holdTabDrop = false;
+        window.__finishTabDrop(false);
+      });
+      await nested.waitFor();
+      await page.getByText('Synthetic drop conflict', { exact: true }).waitFor();
       await drag(4, 1, 'root', 'artifacts/ui-drag-root.png');
       await page.waitForFunction(
         () =>
@@ -3542,6 +4085,13 @@ try {
       await empty.waitFor();
       const fromBranch = await row(2).boundingBox(),
         emptyBox = await empty.boundingBox();
+      const addBox = await empty.locator('[data-category-empty]').boundingBox();
+      for (const dimension of ['x', 'width', 'height']) {
+        assert(
+          Math.abs(addBox[dimension] - fromBranch[dimension]) < 1,
+          `New tab row matches the populated row's ${dimension}`,
+        );
+      }
       await page.mouse.move(
         fromBranch.x + fromBranch.width * 0.55,
         fromBranch.y + fromBranch.height / 2,
@@ -3575,6 +4125,63 @@ try {
       );
       const lastChange = await page.evaluate(
         () => window.__maintenanceState().assistantChanges[0].id,
+      );
+      const header = page.locator('[data-category-drop="empty-drop-category"] header');
+      const disclosure = header.getByRole('button').first();
+      await page.waitForTimeout(450);
+      if ((await disclosure.getAttribute('aria-expanded')) === 'true') await disclosure.click();
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-category-drop="empty-drop-category"] header button')
+            ?.getAttribute('aria-expanded') === 'false',
+      );
+      await empty.waitFor({ state: 'hidden' });
+      const headerBox = await header.boundingBox();
+      const another = await row(4).boundingBox();
+      const dragToHeader = async () => {
+        await page.mouse.move(4, 4, { steps: 8 });
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('[data-tab-hover-card]'));
+        await page.mouse.move(another.x + another.width / 2, another.y + another.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(
+          headerBox.x + headerBox.width / 2,
+          headerBox.y + headerBox.height / 2,
+          { steps: 20 },
+        );
+        await page
+          .locator('[data-category-drop="empty-drop-category"][data-tree-drop="inside"]')
+          .waitFor();
+      };
+      await dragToHeader();
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+      assert.equal(
+        await page.evaluate(
+          () =>
+            window.__maintenanceState().memberships.find((item) => item.recordId === 'record-4')
+              .categoryId,
+        ),
+        null,
+      );
+      await dragToHeader();
+      await page.screenshot({
+        path: 'artifacts/ui-drag-closed-category.png',
+        animations: 'disabled',
+      });
+      await page.mouse.up();
+      await page.waitForFunction(
+        () =>
+          window.__maintenanceState().memberships.find((item) => item.recordId === 'record-4')
+            .categoryId === 'empty-drop-category',
+      );
+      const headerChange = await page.evaluate(
+        () => window.__maintenanceState().assistantChanges[0].id,
+      );
+      await page.evaluate(
+        (id) => window.chrome.runtime.sendMessage({ type: 'undoAssistantChange', payload: { id } }),
+        headerChange,
       );
       await page.evaluate(
         (id) => window.chrome.runtime.sendMessage({ type: 'undoAssistantChange', payload: { id } }),
@@ -3699,13 +4306,13 @@ try {
         desktopTo.y + desktopTo.height * 0.88,
         { steps: 15 },
       );
-      await page.locator('[data-drag-feedback]').filter({ hasText: 'Move below' }).waitFor();
+      await page.locator('[data-local-drop="after"]').waitFor();
       await page.screenshot({
         path: 'artifacts/ui-drag-desktop-light-feedback.png',
         animations: 'disabled',
       });
       await page.mouse.up();
-      await page.locator('[data-drag-feedback]').waitFor({ state: 'hidden' });
+      await page.locator('[data-local-drop]').waitFor({ state: 'hidden' });
       await page.close();
       continue;
     }
@@ -3777,7 +4384,7 @@ try {
       await page.keyboard.press('Escape');
       await root.getByRole('button').filter({ hasText: 'Research branch' }).hover();
       await page.locator('[data-tab-hover-card]').waitFor();
-      await root.getByRole('button', { name: 'Actions for Branch level 1', exact: true }).click();
+      await root.locator('[data-tab-tree-title]').click({ button: 'right' });
       await page.getByRole('menuitem', { name: 'Duplicate tab', exact: true }).waitFor();
       await page.locator('[data-tab-hover-card]').waitFor({ state: 'hidden' });
       await page.keyboard.press('Escape');
@@ -3851,6 +4458,9 @@ try {
       await sidebarRoot.getByRole('button', { name: 'Collapse tab branch', exact: true }).click();
       await sidebarLeaf.waitFor({ state: 'hidden' });
       await page.evaluate(() => window.__activateFixtureTab('record-4'));
+      await sidebarRoot.getByRole('button', { name: 'Expand tab branch', exact: true }).waitFor();
+      await sidebarLeaf.waitFor({ state: 'hidden' });
+      await activateWorkspaceAction(page, 'Reveal current tab');
       await sidebarLeaf.locator('button[aria-current=page]').waitFor();
       const stationaryTop = await sidebarLeaf.evaluate(
         (element) => element.getBoundingClientRect().top,
@@ -5942,21 +6552,15 @@ try {
         0,
         'Semantic drag must not mutate browser placement',
       );
-      await firstRow
-        .getByRole('button', { name: 'Actions for Synthetic tab 0', exact: true })
-        .click();
+      await firstRow.getByText('Synthetic tab 0', { exact: true }).click({ button: 'right' });
       await page.getByRole('menuitem', { name: 'Browser and protection', exact: true }).hover();
       await page.getByRole('menuitem', { name: 'Pin tab', exact: true }).click();
       await firstRow.getByLabel('Pinned tab', { exact: true }).waitFor();
-      await firstRow
-        .getByRole('button', { name: 'Actions for Synthetic tab 0', exact: true })
-        .click();
+      await firstRow.getByText('Synthetic tab 0', { exact: true }).click({ button: 'right' });
       await page.getByRole('menuitem', { name: 'Browser and protection', exact: true }).hover();
       await page.getByRole('menuitem', { name: 'Mute tab', exact: true }).click();
       await firstRow.getByLabel('Muted tab', { exact: true }).waitFor();
-      await firstRow
-        .getByRole('button', { name: 'Actions for Synthetic tab 0', exact: true })
-        .click();
+      await firstRow.getByText('Synthetic tab 0', { exact: true }).click({ button: 'right' });
       await page.getByRole('menuitem', { name: 'Browser and protection', exact: true }).hover();
       await page.getByRole('menuitem', { name: 'Move down in TabFlow', exact: true }).click();
       assert.ok(
@@ -5972,8 +6576,11 @@ try {
         .locator('[data-workspace-record-id="large-32"]')
         .getByRole('checkbox')
         .click();
-      await page.getByRole('button', { name: '2 selected · Actions', exact: true }).waitFor();
-      await page.getByRole('button', { name: 'Done selecting', exact: true }).click();
+      await page.getByText('2 selected', { exact: true }).waitFor();
+      await firstRow.getByText('Synthetic tab 0', { exact: true }).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'Move to branch…', exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: 'Done', exact: true }).click();
       await page.evaluate(() => window.__sidebarCurrentFixture());
       await activateWorkspaceAction(page, 'Refresh workspace');
       await page.getByRole('searchbox', { name: 'Search tabs' }).fill('no matching reference');
@@ -6000,7 +6607,7 @@ try {
         .click();
       await page.getByRole('menuitem', { name: 'Organize', exact: true }).hover();
       await page.getByRole('menuitem', { name: 'Move to Inbox', exact: true }).click();
-      await page.getByRole('button', { name: /^Inbox ·/ }).click();
+      await page.getByRole('button', { name: 'Inbox', exact: true }).click();
       await page.getByRole('searchbox', { name: 'Search tabs' }).fill('Synthetic tab 0');
       await page.locator('[data-workspace-record-id="large-0"]').waitFor();
       await page.getByRole('switch', { name: 'Suggest organization for new tabs' }).waitFor();
@@ -6049,7 +6656,7 @@ try {
         'Cross-project drag must not call browser Apply',
       );
       await page.setViewportSize({ width: 430, height: 900 });
-      await page.getByRole('button', { name: /^Inbox ·/ }).click();
+      await page.getByRole('button', { name: 'Inbox', exact: true }).click();
       await page.getByRole('searchbox', { name: 'Search tabs' }).fill('Synthetic tab 0');
       const editable = page.locator('[data-workspace-record-id="large-0"]');
       await editable
@@ -6362,7 +6969,12 @@ try {
     }
     await page.close();
   }
-  assert.deepEqual(errors, []);
+  assert.deepEqual(
+    process.env.TABFLOW_UI_FOCUS === 'drag'
+      ? errors.filter((message) => !message.startsWith('Error: Synthetic drop conflict\n'))
+      : errors,
+    [],
+  );
   console.log(
     process.env.TABFLOW_UI_FOCUS === 'activation'
       ? 'Activation checks passed at desktop and side-panel widths with zero renderer errors.'

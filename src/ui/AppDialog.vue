@@ -72,6 +72,13 @@ const store = useDialog();
     <template #footer>
       <UiButton variant="ghost" @click="store.close(false)">Cancel</UiButton>
       <UiButton
+        v-if="store.current?.alternative"
+        variant="secondary"
+        @click="store.close(true, true)"
+      >
+        {{ store.current.alternative.label }}
+      </UiButton>
+      <UiButton
         :disabled="store.creating"
         :loading="store.creating"
         :type="store.current?.fields.length ? 'submit' : 'button'"
